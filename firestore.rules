@@ -1,0 +1,248 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidAiReport(report) {
+      return report is map
+        && report.keys().hasAll([
+          'executiveSummary',
+          'keyFindings',
+          'uncertaintyAndDomainNote',
+          'recommendedExperiments',
+          'citedDocumentIds',
+          'scientificDisclaimer',
+          'generatedByModel',
+          'generatedAt'
+        ])
+        && report.keys().hasOnly([
+          'executiveSummary',
+          'keyFindings',
+          'candidateRationales',
+          'uncertaintyAndDomainNote',
+          'recommendedExperiments',
+          'citedDocumentIds',
+          'scientificDisclaimer',
+          'generatedByModel',
+          'generatedAt'
+        ])
+        && isValidString(report.executiveSummary, 1, 4000)
+        && report.keyFindings is list && report.keyFindings.size() <= 15
+        && (report.keyFindings.size() == 0 || report.keyFindings[0] is string)
+        && isValidString(report.uncertaintyAndDomainNote, 1, 2500)
+        && report.recommendedExperiments is list && report.recommendedExperiments.size() <= 15
+        && (report.recommendedExperiments.size() == 0 || report.recommendedExperiments[0] is string)
+        && report.citedDocumentIds is list && report.citedDocumentIds.size() <= 15
+        && (report.citedDocumentIds.size() == 0 || report.citedDocumentIds[0] is string)
+        && isValidString(report.scientificDisclaimer, 1, 1500)
+        && isValidString(report.generatedByModel, 1, 80)
+        && isValidString(report.generatedAt, 1, 64)
+        && (!('candidateRationales' in report) || (report.candidateRationales is list && report.candidateRationales.size() <= 20));
+    }
+
+    // Standalone Validation Blueprint for ResearchRun
+    function isValidResearchRun(data) {
+      return data.keys().hasAll([
+          'researchId',
+          'ownerId',
+          'targetId',
+          'targetSymbol',
+          'targetName',
+          'researchGoal',
+          'locale',
+          'candidateCount',
+          'topCandidateName',
+          'topCandidateScore',
+          'meanLogS',
+          'meanToxRisk',
+          'bestDockingKcal',
+          'candidates',
+          'evaluationSummaries',
+          'retrievedDocIds',
+          'hasAiReport',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'researchId',
+          'ownerId',
+          'targetId',
+          'targetSymbol',
+          'targetName',
+          'researchGoal',
+          'locale',
+          'candidateCount',
+          'topCandidateName',
+          'topCandidateScore',
+          'meanLogS',
+          'meanToxRisk',
+          'bestDockingKcal',
+          'candidates',
+          'evaluationSummaries',
+          'retrievedDocIds',
+          'hasAiReport',
+          'aiReport',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.researchId) && data.researchId.size() <= 40
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && isValidId(data.targetId) && data.targetId.size() <= 40
+        && isValidString(data.targetSymbol, 1, 40)
+        && isValidString(data.targetName, 1, 160)
+        && isValidString(data.researchGoal, 1, 600)
+        && data.locale in ['zh', 'ja', 'en']
+        && data.candidateCount is int && data.candidateCount >= 1 && data.candidateCount <= 20
+        && isValidString(data.topCandidateName, 1, 120)
+        && data.topCandidateScore is number && data.topCandidateScore >= 0 && data.topCandidateScore <= 100
+        && data.meanLogS is number && data.meanLogS >= -20 && data.meanLogS <= 10
+        && data.meanToxRisk is number && data.meanToxRisk >= 0 && data.meanToxRisk <= 1
+        && data.bestDockingKcal is number && data.bestDockingKcal >= -20 && data.bestDockingKcal <= 5
+        && data.candidates is list && data.candidates.size() >= 1 && data.candidates.size() <= 20
+        && data.candidates[0] is map
+        && data.evaluationSummaries is list && data.evaluationSummaries.size() >= 1 && data.evaluationSummaries.size() <= 20
+        && data.evaluationSummaries[0] is map
+        && data.retrievedDocIds is list && data.retrievedDocIds.size() <= 12
+        && (data.retrievedDocIds.size() == 0 || data.retrievedDocIds[0] is string)
+        && data.hasAiReport is bool
+        && (!('aiReport' in data) || isValidAiReport(data.aiReport))
+        && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Standalone Validation Blueprint for AgentChatMessage
+    function isValidChatMessage(data, parentRunId) {
+      return data.keys().hasAll([
+          'runId',
+          'ownerId',
+          'role',
+          'content',
+          'citedDocIds',
+          'modelName',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'runId',
+          'ownerId',
+          'role',
+          'content',
+          'citedDocIds',
+          'modelName',
+          'createdAt'
+        ])
+        && isValidId(data.runId) && data.runId == parentRunId
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.role in ['user', 'assistant']
+        && isValidString(data.content, 1, 6000)
+        && data.citedDocIds is list && data.citedDocIds.size() <= 12
+        && (data.citedDocIds.size() == 0 || data.citedDocIds[0] is string)
+        && isValidString(data.modelName, 1, 80)
+        && data.createdAt is timestamp;
+    }
+
+    // Collection 1: /researchRuns/{runId}
+    match /researchRuns/{runId} {
+      allow get: if isSignedIn()
+        && isValidId(runId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(runId)
+        && isValidResearchRun(incoming())
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(runId)
+        && isValidResearchRun(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'archived'
+        && incoming().ownerId == existing().ownerId
+        && incoming().researchId == existing().researchId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Attach or refresh Gemini AI report
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['aiReport', 'hasAiReport', 'updatedAt'])
+            && incoming().hasAiReport == true
+            && 'aiReport' in incoming()
+          ) ||
+          // Action 2: Archive research run (terminal state transition)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && incoming().status == 'archived'
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(runId)
+        && existing().ownerId == request.auth.uid;
+
+      // Collection 2: /researchRuns/{runId}/chatMessages/{messageId}
+      match /chatMessages/{messageId} {
+        allow get: if isSignedIn()
+          && isValidId(runId)
+          && isValidId(messageId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/researchRuns/$(runId)).data.ownerId == request.auth.uid;
+
+        allow list: if isSignedIn()
+          && isValidId(runId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/researchRuns/$(runId)).data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(runId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming(), runId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/researchRuns/$(runId))
+          && get(/databases/$(database)/documents/researchRuns/$(runId)).data.ownerId == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(runId)
+          && isValidId(messageId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/researchRuns/$(runId)).data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}

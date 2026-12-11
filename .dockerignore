@@ -1,0 +1,11 @@
+node_modules
+dist
+.git
+.env
+.env.*
+!.env.example
+.playwright-cli
+*.log
+__pycache__
+.pytest_cache
+python_ai4s/.venv

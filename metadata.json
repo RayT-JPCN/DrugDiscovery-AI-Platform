@@ -1,0 +1,8 @@
+{
+  "name": "DrugDiscovery AI Platform",
+  "description": "基于科学计算引擎、多 Agent 科研编排与 Scientific RAG 的智能药物研发与分子性质预测平台。",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

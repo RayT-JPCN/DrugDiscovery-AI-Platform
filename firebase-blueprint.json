@@ -1,0 +1,174 @@
+{
+  "entities": {
+    "ResearchRun": {
+      "title": "ResearchRun",
+      "description": "A saved computational drug discovery research run containing protein target metadata, candidate SMILES, deterministic predictions, docking affinities, and optional Gemini AI research report.",
+      "type": "object",
+      "properties": {
+        "researchId": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetSymbol": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "targetName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "researchGoal": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "locale": {
+          "type": "string",
+          "enum": ["zh", "ja", "en"]
+        },
+        "candidateCount": {
+          "type": "integer"
+        },
+        "topCandidateName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "topCandidateScore": {
+          "type": "number"
+        },
+        "meanLogS": {
+          "type": "number"
+        },
+        "meanToxRisk": {
+          "type": "number"
+        },
+        "bestDockingKcal": {
+          "type": "number"
+        },
+        "candidates": {
+          "type": "array",
+          "description": "Bounded list (<= 20) of candidate SMILES items"
+        },
+        "evaluationSummaries": {
+          "type": "array",
+          "description": "Bounded list (<= 20) of deterministic descriptor, ESOL, Tox21, and docking summaries"
+        },
+        "retrievedDocIds": {
+          "type": "array",
+          "description": "Bounded list (<= 12) of cited Scientific RAG document IDs"
+        },
+        "hasAiReport": {
+          "type": "boolean"
+        },
+        "aiReport": {
+          "type": "object",
+          "description": "Optional structured Gemini Scientific Evaluation & Report Agent output"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "researchId",
+        "ownerId",
+        "targetId",
+        "targetSymbol",
+        "targetName",
+        "researchGoal",
+        "locale",
+        "candidateCount",
+        "topCandidateName",
+        "topCandidateScore",
+        "meanLogS",
+        "meanToxRisk",
+        "bestDockingKcal",
+        "candidates",
+        "evaluationSummaries",
+        "retrievedDocIds",
+        "hasAiReport",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AgentChatMessage": {
+      "title": "AgentChatMessage",
+      "description": "A single conversational turn in the Scientific Agent dialogue scoped to a parent ResearchRun.",
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "citedDocIds": {
+          "type": "array",
+          "description": "Bounded list (<= 12) of RAG document IDs referenced in this message"
+        },
+        "modelName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "runId",
+        "ownerId",
+        "role",
+        "content",
+        "citedDocIds",
+        "modelName",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/researchRuns/{runId}": {
+      "schema": {
+        "$ref": "#/entities/ResearchRun"
+      },
+      "description": "Owner-scoped saved drug discovery research runs for historical comparison and traceability."
+    },
+    "/researchRuns/{runId}/chatMessages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/AgentChatMessage"
+      },
+      "description": "Scientific Agent interactive chat turns bound to a parent research run."
+    }
+  }
+}
