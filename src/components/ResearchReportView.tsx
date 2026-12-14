@@ -1,7 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Download, ExternalLink, Search } from 'lucide-react';
+import { BrainCircuit, Download, ExternalLink, FileJson, Globe, Printer, Search } from 'lucide-react';
 import { retrieveScientificEvidence } from '../scientific/predictions';
+import { serializeResearchBundle } from '../scientific/leadOptimization';
 import { useI18n } from '../i18n/I18nContext';
+import { V14_TRANSLATIONS } from '../i18n/v14Translations';
+import { V15_TRANSLATIONS } from '../i18n/v15Translations';
+import { V18_TRANSLATIONS } from '../i18n/v18Translations';
+import { V19_TRANSLATIONS } from '../i18n/v19Translations';
+import { evaluateTppCompliance } from '../scientific/preclinicalEngine';
 import {
   getLocalizedRagCorpus,
   getLocalizedTarget,
@@ -18,11 +24,30 @@ import {
 import type { Locale } from '../i18n/types';
 import type { GeminiResearchReport, ResearchProjectRun } from '../scientific/types';
 import type { ChatTurn } from '../scientific/historyService';
+import type { WetLabMeasurement } from '../scientific/dmtaEngine';
+import type { MpoConfig } from '../scientific/medicinalChemistry';
 import { ScientificAgentChat } from './ScientificAgentChat';
+import { RedTeamAuditCard } from './RedTeamAuditCard';
+import { ClinicalTrialsPreIndCard } from './ClinicalTrialsPreIndCard';
+
+interface LivePubmedArticle {
+  documentId: string;
+  pmid: string;
+  title: string;
+  journal: string;
+  pubdate: string;
+  publicationYear: number;
+  authors: string;
+  sourceUrl: string;
+}
 
 interface ResearchReportViewProps {
   currentRun: ResearchProjectRun;
   researchGoal: string;
+  reasoningMode: 'standard' | 'deep';
+  onChangeReasoningMode: (mode: 'standard' | 'deep') => void;
+  mpoConfig: MpoConfig;
+  wetLabMeasurements: WetLabMeasurement[];
   onGenerateAiReport: () => Promise<void>;
   isGeneratingReport: boolean;
   reportError: string | null;
@@ -135,6 +160,10 @@ function buildMarkdownExport(
 export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
   currentRun,
   researchGoal,
+  reasoningMode,
+  onChangeReasoningMode,
+  mpoConfig,
+  wetLabMeasurements,
   onGenerateAiReport,
   isGeneratingReport,
   reportError,
@@ -145,9 +174,27 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
   onClearChat,
 }) => {
   const { locale, t } = useI18n();
+  const v14 = V14_TRANSLATIONS[locale];
+  const v15 = V15_TRANSLATIONS[locale].deepReasoning;
+  const v18 = V18_TRANSLATIONS[locale];
+  const v19 = V19_TRANSLATIONS[locale];
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState('ALL');
   const [evidenceFilter, setEvidenceFilter] = useState('ALL');
+  const [livePubmed, setLivePubmed] = useState<LivePubmedArticle[]>([]);
+  const [isLoadingPubmed, setIsLoadingPubmed] = useState(false);
+  const [pubmedError, setPubmedError] = useState<string | null>(null);
+
+  const tppSummary = useMemo(
+    () =>
+      evaluateTppCompliance(
+        currentRun.evaluations,
+        currentRun.target,
+        mpoConfig,
+        wetLabMeasurements
+      ),
+    [currentRun.evaluations, currentRun.target, mpoConfig, wetLabMeasurements]
+  );
 
   const localizedCorpus = useMemo(() => getLocalizedRagCorpus(locale), [locale]);
 
@@ -172,6 +219,54 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleExportProjectBundle = () => {
+    const json = serializeResearchBundle({
+      researchId: currentRun.researchId,
+      locale,
+      target: currentRun.target,
+      researchGoal,
+      candidates: currentRun.evaluations.map((e) => ({
+        id: e.moleculeId,
+        name: e.name,
+        smiles: e.smiles,
+      })),
+      aiReport: currentRun.aiReport,
+      chatTurns,
+      wetLabMeasurements,
+      mpoProfileId: mpoConfig.profileId,
+    });
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${currentRun.researchId}_${currentRun.target.symbol}_bundle.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePrintPdf = () => {
+    window.print();
+  };
+
+  const handleFetchLivePubmed = async () => {
+    setIsLoadingPubmed(true);
+    setPubmedError(null);
+    try {
+      const q = `${currentRun.target.symbol} small molecule`;
+      const resp = await fetch(`/api/external/pubmed?q=${encodeURIComponent(q)}`);
+      const data = await resp.json();
+      if (!resp.ok) {
+        setPubmedError(data.error ?? `HTTP ${resp.status}`);
+        return;
+      }
+      setLivePubmed(Array.isArray(data.articles) ? data.articles : []);
+    } catch {
+      setPubmedError('Unable to reach live PubMed proxy.');
+    } finally {
+      setIsLoadingPubmed(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-slate-200 pb-5">
@@ -188,15 +283,64 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0 no-print">
+          <button
+            type="button"
+            data-testid="print-pdf-report-btn"
+            onClick={handlePrintPdf}
+            className="px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>{v14.exportPrint.printPdfBtn}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="export-json-bundle-report-btn"
+            onClick={handleExportProjectBundle}
+            className="px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <FileJson className="w-3.5 h-3.5" />
+            <span>{v14.exportPrint.exportBundleBtn}</span>
+          </button>
           <button
             type="button"
             onClick={handleExportMarkdown}
-            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
             <span>{t.report.exportMdBtn}</span>
           </button>
+          <div
+            role="group"
+            aria-label={v15.modeLabel}
+            data-testid="reasoning-mode-toggle"
+            className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-md"
+          >
+            <button
+              type="button"
+              onClick={() => onChangeReasoningMode('standard')}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                reasoningMode === 'standard'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {v15.standardBtn}
+            </button>
+            <button
+              type="button"
+              data-testid="reasoning-mode-deep-btn"
+              onClick={() => onChangeReasoningMode('deep')}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                reasoningMode === 'deep'
+                  ? 'bg-blue-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <BrainCircuit className="w-3.5 h-3.5" />
+              <span>{v15.deepBtn}</span>
+            </button>
+          </div>
           <button
             type="button"
             onClick={onGenerateAiReport}
@@ -205,6 +349,30 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
           >
             {isGeneratingReport ? t.report.generatingAiBtn : t.report.generateAiBtn}
           </button>
+        </div>
+      </div>
+
+      {/* DMTA Wet-Lab & MPO Context Sync Banner */}
+      <div
+        data-testid="report-dmta-sync-banner"
+        className="flex flex-wrap items-center justify-between gap-3 bg-blue-50/70 border border-blue-200 rounded-lg px-4 py-3 text-xs"
+      >
+        <div className="space-y-0.5">
+          <div className="font-semibold text-blue-900">
+            {v18.dmtaSync.reportBannerTitle}
+          </div>
+          <div className="text-blue-800/80">{v18.dmtaSync.reportBannerSubtitle}</div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+          <span className="px-2 py-0.5 rounded bg-white border border-blue-200 text-blue-800 font-semibold">
+            MPO: {v18.mpo.presets[mpoConfig.profileId].label}
+          </span>
+          <span className="px-2 py-0.5 rounded bg-white border border-blue-200 text-emerald-800 font-semibold">
+            Wet-Lab: {wetLabMeasurements.length} / {currentRun.evaluations.length}
+          </span>
+          <span className="px-2 py-0.5 rounded bg-white border border-blue-200 text-slate-800 font-semibold">
+            {v19.tpp.reportTppSyncPrefix}: {tppSummary.readyCount}/{tppSummary.rows.length} (Veto {tppSummary.vetoedCount})
+          </span>
         </div>
       </div>
 
@@ -223,9 +391,14 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
             </p>
           </div>
           {currentRun.aiReport && (
-            <span className="text-xs font-mono text-slate-500">
-              {t.report.modelLabel}{currentRun.aiReport.generatedByModel}
-            </span>
+            <div className="flex items-center gap-2 text-xs font-mono text-slate-500">
+              <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-sans text-[11px]">
+                {currentRun.aiReport.reasoningMode === 'deep' ? v15.deepBadge : v15.standardBadge}
+              </span>
+              <span>
+                {t.report.modelLabel}{currentRun.aiReport.generatedByModel}
+              </span>
+            </div>
           )}
         </div>
 
@@ -253,6 +426,39 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
               <h3 className="text-xs font-semibold text-slate-900">{t.report.execSummary}</h3>
               <p className="text-slate-700">{currentRun.aiReport.executiveSummary}</p>
             </div>
+
+            {currentRun.aiReport.reasoningTrace && currentRun.aiReport.reasoningTrace.length > 0 && (
+              <div
+                data-testid="ai-reasoning-trace"
+                className="pt-3 border-t border-slate-100 space-y-3"
+              >
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-900">{v15.traceTitle}</h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">{v15.traceSubtitle}</p>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {currentRun.aiReport.reasoningTrace.map((step, idx) => (
+                    <div
+                      key={idx}
+                      className="border border-slate-200 bg-slate-50/70 rounded-md p-3 space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900">
+                          {idx + 1}. {step.stage}
+                        </span>
+                        <span className="font-mono text-[11px] font-semibold text-blue-700 shrink-0">
+                          {v15.confidenceLabel} {Math.round(step.confidencePct)}%
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">{step.evidence}</p>
+                      <p className="text-[11px] font-medium text-slate-900 leading-relaxed">
+                        → {step.conclusion}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2 border-t border-slate-100">
               <div className="space-y-2">
@@ -317,6 +523,13 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* Adversarial Red-Team Critic & Pro/Con Evidence Matrix */}
+      <RedTeamAuditCard
+        evaluations={currentRun.evaluations}
+        target={currentRun.target}
+        aiCritique={currentRun.aiReport?.redTeamCritique ?? null}
+      />
 
       {/* Interactive Scientific Agent Dialogue */}
       <ScientificAgentChat
@@ -457,8 +670,63 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
               <option value="临床前数据">{translateEvidenceType('临床前数据', locale)}</option>
               <option value="计算研究">{translateEvidenceType('计算研究', locale)}</option>
             </select>
+
+            <button
+              type="button"
+              data-testid="fetch-live-pubmed-btn"
+              onClick={handleFetchLivePubmed}
+              disabled={isLoadingPubmed}
+              className="h-9 px-3 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap no-print"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>
+                {isLoadingPubmed ? v14.liveLookup.livePubmedLoading : v14.liveLookup.livePubmedBtn}
+              </span>
+            </button>
           </div>
         </div>
+
+        {pubmedError && (
+          <div role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded px-3 py-2">
+            ✖ {pubmedError}
+          </div>
+        )}
+
+        {livePubmed.length > 0 && (
+          <div
+            data-testid="live-pubmed-results"
+            className="border border-blue-200 bg-blue-50/40 rounded-md p-3.5 space-y-2.5"
+          >
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-blue-900">
+                {v14.liveLookup.livePubmedTitle} ({livePubmed.length}{' '}
+                {v14.liveLookup.livePubmedCountSuffix})
+              </span>
+              <span className="font-mono text-[10px] text-blue-700">NCBI E-utilities</span>
+            </div>
+            <div className="divide-y divide-blue-100">
+              {livePubmed.map((art) => (
+                <div key={art.documentId} className="py-2 first:pt-0 last:pb-0 flex items-start justify-between gap-3 text-xs">
+                  <div className="space-y-0.5">
+                    <div className="font-medium text-slate-900">{art.title}</div>
+                    <div className="text-[11px] font-mono text-slate-500">
+                      PMID {art.pmid} · {art.journal} ({art.pubdate}) · {art.authors}
+                    </div>
+                  </div>
+                  <a
+                    href={art.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] font-mono text-blue-700 hover:underline inline-flex items-center gap-1 shrink-0"
+                  >
+                    <span>PubMed</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {filteredDocs.length === 0 ? (
           <div className="py-8 text-center text-xs text-slate-500 border border-slate-100 rounded-md">
@@ -504,6 +772,14 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* v1.14.0: Live ClinicalTrials.gov v2 Competitive Pipeline & Pre-IND / Markush Dossier */}
+      <ClinicalTrialsPreIndCard
+        key={currentRun.target.targetId}
+        target={currentRun.target}
+        diseaseQuery={researchGoal}
+        topEvaluation={currentRun.evaluations[0] ?? null}
+      />
     </div>
   );
 };

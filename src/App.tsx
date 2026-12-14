@@ -1,12 +1,44 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TopBar } from './components/TopBar';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ResearchWorkspace } from './components/ResearchWorkspace';
 import { MolecularExplorer } from './components/MolecularExplorer';
 import { PredictionDashboard } from './components/PredictionDashboard';
-import { MolecularDocking3DView } from './components/MolecularDocking3DView';
 import { ResearchReportView } from './components/ResearchReportView';
-import { ResearchHistoryView } from './components/ResearchHistoryView';
-import { PlatformRoadmapView } from './components/PlatformRoadmapView';
+import { APP_VERSION } from './data/versionNotes';
+import { V112_COPY } from './i18n/v112Translations';
+
+// Route-level code splitting for Three.js 3D Docking & secondary operational consoles
+const MolecularDocking3DView = lazy(() =>
+  import('./components/MolecularDocking3DView').then((m) => ({ default: m.MolecularDocking3DView }))
+);
+const ResearchHistoryView = lazy(() =>
+  import('./components/ResearchHistoryView').then((m) => ({ default: m.ResearchHistoryView }))
+);
+const PlatformRoadmapView = lazy(() =>
+  import('./components/PlatformRoadmapView').then((m) => ({ default: m.PlatformRoadmapView }))
+);
+const ProductPage = lazy(() =>
+  import('./components/ProductPage').then((m) => ({ default: m.ProductPage }))
+);
+const AuthAndAuditView = lazy(() =>
+  import('./components/AuthAndAuditView').then((m) => ({ default: m.AuthAndAuditView }))
+);
+const DiscoveryAutopilotView = lazy(() =>
+  import('./components/DiscoveryAutopilotView').then((m) => ({ default: m.DiscoveryAutopilotView }))
+);
+import type { WhoAmIResponse } from './scientific/accessLogUtils';
+import {
+  fetchCloudUserProfile,
+  fetchWhoAmI,
+  getOrCreateVisitorSessionId,
+  getStoredGuestLabel,
+  recordServerAccessEvent,
+  saveCloudAccessLog,
+  saveStoredGuestLabel,
+  upsertCloudUserProfile,
+  type CloudUserProfile,
+} from './scientific/accessService';
 import {
   DEFAULT_CANDIDATES_BY_TARGET,
   PROTEIN_TARGETS,
@@ -17,21 +49,50 @@ import {
   evaluateAndRankCandidates,
   retrieveScientificEvidence,
 } from './scientific/predictions';
+import type { ResearchProjectBundle } from './scientific/leadOptimization';
+import type { WetLabMeasurement } from './scientific/dmtaEngine';
+import {
+  MPO_PRESETS,
+  applyMpoScoring,
+  type MpoConfig,
+} from './scientific/medicinalChemistry';
 import {
   attachAiReportToCloudRun,
   buildSavedRunFromActive,
   deleteCloudResearchRun,
   deleteLocalRun,
+  listCloudAssayFeedback,
   listCloudResearchRuns,
+  loadLocalAssayFeedback,
   loadLocalChatTurns,
   loadLocalSavedRuns,
+  saveCloudAssayFeedback,
   saveCloudChatTurn,
   saveCloudResearchRun,
+  saveLocalAssayFeedback,
   saveLocalChatTurns,
   saveLocalRun,
   type ChatTurn,
   type SavedResearchRun,
 } from './scientific/historyService';
+import {
+  archiveCloudPipelineCandidate,
+  createCloudPipelineCandidate,
+  listCloudPipelineCandidates,
+  loadLocalPipelineCandidates,
+  saveLocalPipelineCandidates,
+  updateCloudPipelineCandidate,
+} from './scientific/pipelineService';
+import {
+  evaluateBcsAndFormulation,
+  sanitizePipelinePayload,
+  type BcsClass,
+  type PipelineDecision,
+  type PipelineStage,
+  type ProgramPipelineCandidate,
+} from './scientific/v115Engine';
+import { computePkaAndLogDProfile } from './scientific/pkaAllometryAndRateLimit';
+import { computeHumanDoseAndTi } from './scientific/clinicalDoseAndSketcher';
 import {
   auth,
   onAuthStateChanged,
@@ -190,10 +251,14 @@ export default function App() {
   const { locale, t } = useI18n();
   const adv = ADVANCED_TRANSLATIONS[locale];
 
+  const initialTarget =
+    PROTEIN_TARGETS.find((item) => item.targetId === 'TARGET-GCK') ?? PROTEIN_TARGETS[0];
+
   const [activeTab, setActiveTab] = useState<NavigationTab>('workspace');
-  const [selectedTarget, setSelectedTarget] = useState<ProteinTarget>(PROTEIN_TARGETS[0]);
+  const [selectedTarget, setSelectedTarget] = useState<ProteinTarget>(initialTarget);
+  const [customTargets, setCustomTargets] = useState<ProteinTarget[]>([]);
   const [candidates, setCandidates] = useState<CandidateInputItem[]>(
-    DEFAULT_CANDIDATES_BY_TARGET[PROTEIN_TARGETS[0].targetId]
+    DEFAULT_CANDIDATES_BY_TARGET[initialTarget.targetId]
   );
   const [customGoal, setCustomGoal] = useState<string | null>(null);
   const [tasks, setTasks] = useState<ResearchTaskFlags>({
@@ -208,8 +273,8 @@ export default function App() {
   const [runCounter, setRunCounter] = useState(1);
   const [currentRun, setCurrentRun] = useState<ResearchProjectRun>(() =>
     createInitialRun(
-      PROTEIN_TARGETS[0],
-      DEFAULT_CANDIDATES_BY_TARGET[PROTEIN_TARGETS[0].targetId],
+      initialTarget,
+      DEFAULT_CANDIDATES_BY_TARGET[initialTarget.targetId],
       {
         molecularProperties: true,
         esolSolubility: true,
@@ -223,9 +288,17 @@ export default function App() {
     )
   );
 
-  // Cloud Firestore Auth & Saved History State
+  // Cloud Firestore Auth, Visitor IP Tracking & Saved History State
   const [user, setUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<CloudUserProfile | null>(null);
+  const [sessionId] = useState<string>(() => getOrCreateVisitorSessionId());
+  const [guestLabel, setGuestLabel] = useState<string>(() => getStoredGuestLabel());
+  const [visitorInfo, setVisitorInfo] = useState<WhoAmIResponse | null>(null);
+  const lastLoggedTabRef = useRef<NavigationTab | null>(null);
   const [savedRuns, setSavedRuns] = useState<SavedResearchRun[]>(() => loadLocalSavedRuns());
+  const [pipelineItems, setPipelineItems] = useState<ProgramPipelineCandidate[]>(() =>
+    loadLocalPipelineCandidates()
+  );
   const [activeCloudDocId, setActiveCloudDocId] = useState<string | null>(null);
   const [isSavingRun, setIsSavingRun] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
@@ -233,6 +306,14 @@ export default function App() {
   // Workflow, Report & Interactive Scientific Agent Chat State
   const [isRunningWorkflow, setIsRunningWorkflow] = useState(false);
   const [isGeneratingReport, setIsGeneratingReport] = useState(false);
+  const [reasoningMode, setReasoningMode] = useState<'standard' | 'deep'>('deep');
+  const [mpoConfig, setMpoConfig] = useState<MpoConfig>(() => ({
+    ...MPO_PRESETS.oral_peripheral,
+    weights: { ...MPO_PRESETS.oral_peripheral.weights },
+  }));
+  const [wetLabMeasurements, setWetLabMeasurements] = useState<WetLabMeasurement[]>(() =>
+    loadLocalAssayFeedback('RES-2026-0001')
+  );
   const [reportError, setReportError] = useState<string | null>(null);
   const [chatTurns, setChatTurns] = useState<ChatTurn[]>(() =>
     loadLocalChatTurns('RES-2026-0001')
@@ -252,50 +333,160 @@ export default function App() {
     key: 0,
   });
 
-  // Subscribe to Firebase Auth & sync Firestore research history
+  // Detect server-side visitor IP / browser / timestamp and log initial website visit
+  useEffect(() => {
+    let active = true;
+    fetchWhoAmI().then((info) => {
+      if (active && info) {
+        setVisitorInfo(info);
+      }
+    });
+    lastLoggedTabRef.current = 'workspace';
+    void recordServerAccessEvent(
+      {
+        eventType: 'page_visit',
+        tabName: 'workspace',
+        locale,
+        guestLabel: getStoredGuestLabel(),
+        sessionId,
+      },
+      auth.currentUser
+    );
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Record navigation tab switches automatically
+  useEffect(() => {
+    if (lastLoggedTabRef.current === null || lastLoggedTabRef.current === activeTab) {
+      return;
+    }
+    lastLoggedTabRef.current = activeTab;
+    void recordServerAccessEvent(
+      {
+        eventType: 'tab_switch',
+        tabName: activeTab,
+        locale,
+        guestLabel,
+        sessionId,
+      },
+      user
+    ).then((entry) => {
+      if (user?.emailVerified && entry) {
+        saveCloudAccessLog(user, {
+          ip: entry.ip,
+          eventType: 'tab_switch',
+          tabName: activeTab,
+          browser: entry.browser,
+          os: entry.os,
+          deviceType: entry.deviceType,
+          locale,
+          sessionId,
+        }).catch(() => {});
+      }
+    });
+  }, [activeTab, guestLabel, locale, sessionId, user]);
+
+  // Subscribe to Firebase Auth & sync Firestore research history + researcher profile
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       const localRuns = loadLocalSavedRuns();
+      const localPipeline = loadLocalPipelineCandidates();
       if (nextUser) {
         try {
-          const cloudRuns = await listCloudResearchRuns(nextUser.uid);
+          const [cloudRuns, profile, cloudPipeline] = await Promise.all([
+            listCloudResearchRuns(nextUser.uid),
+            fetchCloudUserProfile(nextUser).catch(() => null),
+            listCloudPipelineCandidates(nextUser).catch(() => []),
+          ]);
+          if (profile) setUserProfile(profile);
           const cloudIds = new Set(cloudRuns.map((r) => r.id));
           setSavedRuns([...cloudRuns, ...localRuns.filter((r) => !cloudIds.has(r.id))]);
+          if (cloudPipeline.length > 0) {
+            setPipelineItems(cloudPipeline);
+          } else {
+            setPipelineItems(localPipeline);
+          }
         } catch {
           setSavedRuns(localRuns);
+          setPipelineItems(localPipeline);
         }
       } else {
+        setUserProfile(null);
         setSavedRuns(localRuns);
+        setPipelineItems(localPipeline);
       }
     });
     return () => unsubscribe();
   }, []);
 
-  // Load persisted local chat turns when active researchId changes
+  // Load persisted local chat turns & DMTA wet-lab assays when active researchId changes
   useEffect(() => {
     setChatTurns(loadLocalChatTurns(currentRun.researchId));
+    setWetLabMeasurements(loadLocalAssayFeedback(currentRun.researchId));
     setChatError(null);
   }, [currentRun.researchId]);
+
+  // Sync Cloud Firestore wet-lab assay feedback when restoring a cloud run
+  useEffect(() => {
+    if (!user || !activeCloudDocId) return;
+    listCloudAssayFeedback(activeCloudDocId, user.uid)
+      .then((cloudEntries) => {
+        if (cloudEntries.length > 0) {
+          setWetLabMeasurements(cloudEntries);
+          saveLocalAssayFeedback(currentRun.researchId, cloudEntries);
+        }
+      })
+      .catch(() => {
+        // non-blocking fallback to local cache
+      });
+  }, [user, activeCloudDocId, currentRun.researchId]);
 
   const effectiveResearchGoal =
     customGoal !== null ? customGoal : getDefaultResearchGoal(selectedTarget, locale);
 
-  // Dynamically re-localize agent trace entries when language switches
-  const localizedRun = useMemo<ResearchProjectRun>(
-    () => ({
+  // Dynamically re-localize agent traces AND apply active MPO multi-parameter ranking across all views
+  const localizedRun = useMemo<ResearchProjectRun>(() => {
+    const isDefaultOral =
+      mpoConfig.profileId === 'oral_peripheral' &&
+      mpoConfig.weights.solubility === MPO_PRESETS.oral_peripheral.weights.solubility &&
+      mpoConfig.weights.safety === MPO_PRESETS.oral_peripheral.weights.safety &&
+      mpoConfig.weights.drugLikeness === MPO_PRESETS.oral_peripheral.weights.drugLikeness &&
+      mpoConfig.weights.potency === MPO_PRESETS.oral_peripheral.weights.potency;
+    const evaluations = isDefaultOral
+      ? currentRun.evaluations
+      : applyMpoScoring(currentRun.evaluations, currentRun.target, mpoConfig).reRankedEvaluations;
+
+    return {
       ...currentRun,
+      evaluations,
       agentLogs: buildAgentLogs(
         currentRun.researchId,
         currentRun.target,
-        currentRun.evaluations.length,
+        evaluations.length,
         currentRun.retrievedDocuments.length,
         Boolean(currentRun.aiReport),
         t.agentLogs,
         currentRun.createdAt
       ),
-    }),
-    [currentRun, t.agentLogs]
+    };
+  }, [currentRun, mpoConfig, t.agentLogs]);
+
+  const handleUpdateWetLabMeasurements = useCallback(
+    (next: WetLabMeasurement[]) => {
+      setWetLabMeasurements(next);
+      saveLocalAssayFeedback(currentRun.researchId, next);
+      if (user && activeCloudDocId && next.length > 0) {
+        const latest = next[next.length - 1];
+        saveCloudAssayFeedback(activeCloudDocId, latest).catch(() => {
+          // non-blocking cloud sync
+        });
+      }
+    },
+    [currentRun.researchId, user, activeCloudDocId]
   );
 
   const executeWorkflow = useCallback(
@@ -312,11 +503,13 @@ export default function App() {
       const researchId = `RES-2026-${String(nextCounter).padStart(4, '0')}`;
 
       try {
+        const isBuiltin = PROTEIN_TARGETS.some((tItem) => tItem.targetId === targetToRun.targetId);
         const resp = await fetch('/api/predictions/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             targetId: targetToRun.targetId,
+            customTarget: isBuiltin ? undefined : targetToRun,
             candidates: candidatesToRun,
           }),
         });
@@ -358,14 +551,142 @@ export default function App() {
     [runCounter, t.agentLogs]
   );
 
+  const allAvailableTargets = useMemo(
+    () => [...PROTEIN_TARGETS, ...customTargets],
+    [customTargets]
+  );
+
   const handleChangeTarget = (targetId: string) => {
-    const found = PROTEIN_TARGETS.find((tItem) => tItem.targetId === targetId);
+    const found = allAvailableTargets.find((tItem) => tItem.targetId === targetId);
     if (!found) return;
-    const presetCandidates = DEFAULT_CANDIDATES_BY_TARGET[found.targetId] ?? [];
+    const presetCandidates = DEFAULT_CANDIDATES_BY_TARGET[found.targetId] ?? candidates;
     setSelectedTarget(found);
     setCandidates(presetCandidates);
     setCustomGoal(null);
     executeWorkflow(found, presetCandidates, tasks);
+  };
+
+  const handleLoadLiveTarget = (liveTarget: ProteinTarget) => {
+    setCustomTargets((prev) => [
+      liveTarget,
+      ...prev.filter((item) => item.targetId !== liveTarget.targetId),
+    ]);
+    setSelectedTarget(liveTarget);
+    setCustomGoal(null);
+    executeWorkflow(liveTarget, candidates, tasks);
+  };
+
+  const handleLoadDiscoveryIntoWorkspace = (
+    target: ProteinTarget,
+    discoveredCandidates: CandidateInputItem[],
+    goal: string
+  ) => {
+    const isBuiltin = PROTEIN_TARGETS.some((item) => item.targetId === target.targetId);
+    if (!isBuiltin) {
+      setCustomTargets((prev) => [
+        target,
+        ...prev.filter((item) => item.targetId !== target.targetId),
+      ]);
+    }
+    setSelectedTarget(target);
+    setCandidates(discoveredCandidates);
+    setCustomGoal(goal || null);
+    setActiveTab('workspace');
+    void executeWorkflow(target, discoveredCandidates, tasks);
+  };
+
+  const handleSaveDiscoveryRun = async (
+    target: ProteinTarget,
+    discoveredCandidates: CandidateInputItem[],
+    goal: string
+  ) => {
+    const isBuiltin = PROTEIN_TARGETS.some((item) => item.targetId === target.targetId);
+    if (!isBuiltin) {
+      setCustomTargets((prev) => [
+        target,
+        ...prev.filter((item) => item.targetId !== target.targetId),
+      ]);
+    }
+    const nextCounter = runCounter + 1;
+    setRunCounter(nextCounter);
+    const discoveryRun = createInitialRun(
+      target,
+      discoveredCandidates,
+      tasks,
+      t.agentLogs,
+      nextCounter
+    );
+    try {
+      if (user) {
+        const record = buildSavedRunFromActive(
+          discoveryRun,
+          goal,
+          locale,
+          user.uid,
+          'cloud'
+        );
+        const saved = await saveCloudResearchRun(record);
+        setSavedRuns((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
+      } else {
+        const record = buildSavedRunFromActive(
+          discoveryRun,
+          goal,
+          locale,
+          'local-user',
+          'local'
+        );
+        const nextLocal = saveLocalRun(record);
+        setSavedRuns(nextLocal);
+      }
+    } catch {
+      const record = buildSavedRunFromActive(
+        discoveryRun,
+        goal,
+        locale,
+        'local-user',
+        'local'
+      );
+      const nextLocal = saveLocalRun(record);
+      setSavedRuns(nextLocal);
+    }
+  };
+
+  const handleImportBundle = (bundle: ResearchProjectBundle) => {
+    const isBuiltin = PROTEIN_TARGETS.some((item) => item.targetId === bundle.target.targetId);
+    if (!isBuiltin) {
+      setCustomTargets((prev) => [
+        bundle.target,
+        ...prev.filter((item) => item.targetId !== bundle.target.targetId),
+      ]);
+    }
+    setSelectedTarget(bundle.target);
+    setCandidates(bundle.candidates);
+    setCustomGoal(bundle.researchGoal || null);
+    setActiveCloudDocId(null);
+    const restoredRun = createInitialRun(
+      bundle.target,
+      bundle.candidates,
+      tasks,
+      t.agentLogs,
+      runCounter + 1,
+      bundle.researchId,
+      bundle.aiReport ?? null
+    );
+    setRunCounter((c) => c + 1);
+    setCurrentRun(restoredRun);
+    if (bundle.chatTurns.length > 0) {
+      setChatTurns(bundle.chatTurns);
+      saveLocalChatTurns(bundle.researchId, bundle.chatTurns);
+    }
+    if (bundle.wetLabMeasurements && bundle.wetLabMeasurements.length > 0) {
+      setWetLabMeasurements(bundle.wetLabMeasurements);
+      saveLocalAssayFeedback(bundle.researchId, bundle.wetLabMeasurements);
+    }
+    if (bundle.mpoProfileId && MPO_PRESETS[bundle.mpoProfileId]) {
+      const preset = MPO_PRESETS[bundle.mpoProfileId];
+      setMpoConfig({ ...preset, weights: { ...preset.weights } });
+    }
+    setActiveTab('workspace');
   };
 
   const handleAddCandidate = (name: string, smiles: string): string | null => {
@@ -416,18 +737,85 @@ export default function App() {
 
   const handleSignInGoogle = async () => {
     try {
-      await signInWithGooglePopup();
+      const signedInUser = await signInWithGooglePopup();
+      if (signedInUser) {
+        const entry = await recordServerAccessEvent(
+          {
+            eventType: 'login',
+            tabName: activeTab,
+            locale,
+            sessionId,
+          },
+          signedInUser
+        );
+        const detectedIp = entry?.ip ?? visitorInfo?.ip ?? 'unknown';
+        if (signedInUser.emailVerified) {
+          upsertCloudUserProfile(signedInUser, detectedIp)
+            .then((profile) => {
+              if (profile) setUserProfile(profile);
+            })
+            .catch(() => {});
+          saveCloudAccessLog(signedInUser, {
+            ip: detectedIp,
+            eventType: 'login',
+            tabName: activeTab,
+            browser: entry?.browser ?? visitorInfo?.browser ?? 'Unknown',
+            os: entry?.os ?? visitorInfo?.os ?? 'Unknown',
+            deviceType: entry?.deviceType ?? visitorInfo?.deviceType ?? 'unknown',
+            locale,
+            sessionId,
+          }).catch(() => {});
+        }
+      }
     } catch {
       // popup closed or blocked
     }
   };
 
   const handleSignOut = async () => {
+    const currentUser = user;
     try {
+      const entry = await recordServerAccessEvent(
+        {
+          eventType: 'logout',
+          tabName: activeTab,
+          locale,
+          sessionId,
+        },
+        currentUser
+      );
+      if (currentUser?.emailVerified) {
+        await saveCloudAccessLog(currentUser, {
+          ip: entry?.ip ?? visitorInfo?.ip ?? 'unknown',
+          eventType: 'logout',
+          tabName: activeTab,
+          browser: entry?.browser ?? visitorInfo?.browser ?? 'Unknown',
+          os: entry?.os ?? visitorInfo?.os ?? 'Unknown',
+          deviceType: entry?.deviceType ?? visitorInfo?.deviceType ?? 'unknown',
+          locale,
+          sessionId,
+        }).catch(() => {});
+      }
       await signOutFirebase();
+      setUserProfile(null);
     } catch {
       // ignore
     }
+  };
+
+  const handleSaveGuestLabel = (nextLabel: string) => {
+    const saved = saveStoredGuestLabel(nextLabel);
+    setGuestLabel(saved);
+    void recordServerAccessEvent(
+      {
+        eventType: 'page_visit',
+        tabName: activeTab,
+        locale,
+        guestLabel: saved,
+        sessionId,
+      },
+      user
+    );
   };
 
   const handleSaveCurrentRun = async () => {
@@ -479,11 +867,11 @@ export default function App() {
 
   const handleRestoreRun = (saved: SavedResearchRun) => {
     const foundTarget =
-      PROTEIN_TARGETS.find((item) => item.targetId === saved.targetId) ?? PROTEIN_TARGETS[0];
+      allAvailableTargets.find((item) => item.targetId === saved.targetId) ?? PROTEIN_TARGETS[0];
     const restoredCandidates =
       saved.candidates.length > 0
         ? saved.candidates
-        : DEFAULT_CANDIDATES_BY_TARGET[foundTarget.targetId];
+        : DEFAULT_CANDIDATES_BY_TARGET[foundTarget.targetId] ?? candidates;
     setSelectedTarget(foundTarget);
     setCandidates(restoredCandidates);
     setCustomGoal(saved.researchGoal);
@@ -519,14 +907,19 @@ export default function App() {
     setIsGeneratingReport(true);
     setReportError(null);
     try {
+      const isBuiltin = PROTEIN_TARGETS.some((item) => item.targetId === currentRun.target.targetId);
       const resp = await fetch('/api/agent/report', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           targetId: currentRun.target.targetId,
+          customTarget: isBuiltin ? undefined : currentRun.target,
           researchGoal: effectiveResearchGoal,
           locale,
-          candidates: currentRun.evaluations.map((e) => ({
+          reasoningMode,
+          mpoProfileId: mpoConfig.profileId,
+          wetLabMeasurements,
+          candidates: localizedRun.evaluations.map((e) => ({
             id: e.moleculeId,
             name: e.name,
             smiles: e.smiles,
@@ -602,11 +995,13 @@ export default function App() {
     }
 
     try {
+      const isBuiltin = PROTEIN_TARGETS.some((item) => item.targetId === currentRun.target.targetId);
       const resp = await fetch('/api/agent/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           targetId: currentRun.target.targetId,
+          customTarget: isBuiltin ? undefined : currentRun.target,
           researchGoal: effectiveResearchGoal,
           locale,
           message,
@@ -656,6 +1051,135 @@ export default function App() {
     setChatError(null);
   };
 
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const handlePromoteToPipeline = async (payload: {
+    programName: string;
+    targetSymbol: string;
+    moleculeName: string;
+    smiles: string;
+    mpoScore: number;
+    fihDoseMg: number;
+    logD74: number;
+    bcsClass: BcsClass;
+    reviewNote: string;
+  }) => {
+    const clean = sanitizePipelinePayload({
+      ...payload,
+      stage: 'HIT',
+      decision: 'PENDING',
+    });
+    if (user?.emailVerified) {
+      try {
+        const created = await createCloudPipelineCandidate(user, clean);
+        setPipelineItems((prev) => [created, ...prev]);
+        return;
+      } catch {
+        // Fallback to local state if Firestore write fails
+      }
+    }
+    const now = new Date().toISOString();
+    const localItem: ProgramPipelineCandidate = {
+      id: `PIPE_LOCAL_${Date.now().toString(36)}`,
+      ownerId: user?.uid ?? 'local',
+      ...clean,
+      reviewerEmail: user?.email ?? 'demo@wangcai-studio.local',
+      status: 'active',
+      storageMode: 'local',
+      createdAtIso: now,
+      updatedAtIso: now,
+    };
+    setPipelineItems((prev) => {
+      const next = [localItem, ...prev];
+      saveLocalPipelineCandidates(next);
+      return next;
+    });
+  };
+
+  const handlePromoteActiveRunLead = async () => {
+    const top = localizedRun.evaluations[0];
+    if (!top) return;
+    const pka = computePkaAndLogDProfile(top.smiles, top.descriptors);
+    const dose = computeHumanDoseAndTi(top, localizedRun.target, null);
+    const bcs = evaluateBcsAndFormulation(top, localizedRun.target);
+    await handlePromoteToPipeline({
+      programName: `${localizedRun.target.symbol} · ${localizedRun.researchId}`,
+      targetSymbol: localizedRun.target.symbol,
+      moleculeName: top.name,
+      smiles: top.smiles,
+      mpoScore: top.compositeScore,
+      fihDoseMg: dose.predictedDailyDoseQdMg,
+      logD74: pka.logD74,
+      bcsClass: bcs.bcsClass,
+      reviewNote: `Promoted from active workspace (${localizedRun.target.symbol}), BCS ${bcs.bcsClass}, FIH QD ${dose.predictedDailyDoseQdMg} mg.`,
+    });
+  };
+
+  const handleUpdatePipelineItem = async (
+    itemId: string,
+    patch: {
+      stage: PipelineStage;
+      decision: PipelineDecision;
+      reviewNote: string;
+      programName: string;
+    }
+  ) => {
+    const targetItem = pipelineItems.find((it) => it.id === itemId);
+    if (user?.emailVerified && targetItem?.storageMode === 'cloud') {
+      try {
+        await updateCloudPipelineCandidate(itemId, patch);
+      } catch {
+        // Non-blocking fallback
+      }
+    }
+    const now = new Date().toISOString();
+    setPipelineItems((prev) => {
+      const next = prev.map((it) =>
+        it.id === itemId
+          ? {
+              ...it,
+              stage: patch.stage,
+              decision: patch.decision,
+              reviewNote: patch.reviewNote.trim().slice(0, 600),
+              programName: patch.programName.trim().slice(0, 100) || it.programName,
+              updatedAtIso: now,
+            }
+          : it
+      );
+      if (!user) saveLocalPipelineCandidates(next);
+      return next;
+    });
+  };
+
+  const handleArchivePipelineItem = async (itemId: string) => {
+    const targetItem = pipelineItems.find((it) => it.id === itemId);
+    if (user?.emailVerified && targetItem?.storageMode === 'cloud') {
+      try {
+        await archiveCloudPipelineCandidate(itemId);
+      } catch {
+        // Non-blocking fallback
+      }
+    }
+    setPipelineItems((prev) => {
+      const next = prev.map((it) =>
+        it.id === itemId ? { ...it, status: 'archived' as const } : it
+      );
+      if (!user) saveLocalPipelineCandidates(next);
+      return next;
+    });
+  };
+
   const handleQuickRunFromTopBar = () => {
     setActiveTab('workspace');
     executeWorkflow(selectedTarget, candidates, tasks);
@@ -669,23 +1193,43 @@ export default function App() {
         : 'Aspirin (阿司匹林)'
     : explorerTarget.name;
 
+  const lazyFallback = (
+    <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500 animate-pulse">
+      {V112_COPY[locale].predTabs.loadingModule}
+    </div>
+  );
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#0F172A]">
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onQuickRun={handleQuickRunFromTopBar}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         isRunning={isRunningWorkflow}
         user={user}
         onSignInGoogle={handleSignInGoogle}
         savedRunCount={savedRuns.length}
       />
 
+      <CommandPaletteModal
+        isOpen={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        targets={allAvailableTargets}
+        selectedTargetId={selectedTarget.targetId}
+        evaluations={localizedRun.evaluations}
+        onSelectTab={setActiveTab}
+        onSelectTarget={handleChangeTarget}
+        onInspectMolecule={handleInspectMolecule}
+      />
+
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
         {activeTab === 'workspace' && (
           <ResearchWorkspace
             selectedTarget={selectedTarget}
+            customTargets={customTargets}
             onChangeTarget={handleChangeTarget}
+            onLoadLiveTarget={handleLoadLiveTarget}
             candidates={candidates}
             onAddCandidate={handleAddCandidate}
             onBatchImportCandidates={handleBatchImportCandidates}
@@ -705,11 +1249,25 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'discovery' && (
+          <Suspense fallback={lazyFallback}>
+            <DiscoveryAutopilotView
+              onLoadIntoWorkspace={handleLoadDiscoveryIntoWorkspace}
+              onSaveDiscoveryRun={handleSaveDiscoveryRun}
+              onPromoteToPipeline={async (payload) => {
+                await handlePromoteToPipeline(payload);
+                setActiveTab('history');
+              }}
+            />
+          </Suspense>
+        )}
+
         {activeTab === 'explorer' && (
           <MolecularExplorer
             key={`${explorerTarget.key}-${explorerTarget.isDefault ? locale : 'custom'}`}
             initialSmiles={explorerTarget.smiles}
             initialName={explorerInitialName}
+            activeTarget={selectedTarget}
             onAddToWorkspace={handleAddCandidate}
           />
         )}
@@ -717,18 +1275,30 @@ export default function App() {
         {activeTab === 'predictions' && (
           <PredictionDashboard
             currentRun={localizedRun}
+            availableTargets={allAvailableTargets}
+            mpoConfig={mpoConfig}
+            onChangeMpo={setMpoConfig}
+            wetLabMeasurements={wetLabMeasurements}
+            onUpdateWetLabMeasurements={handleUpdateWetLabMeasurements}
             onInspectMolecule={handleInspectMolecule}
+            onAddCandidate={handleAddCandidate}
           />
         )}
 
         {activeTab === 'docking' && (
-          <MolecularDocking3DView currentRun={localizedRun} />
+          <Suspense fallback={lazyFallback}>
+            <MolecularDocking3DView currentRun={localizedRun} />
+          </Suspense>
         )}
 
         {activeTab === 'report' && (
           <ResearchReportView
             currentRun={localizedRun}
             researchGoal={effectiveResearchGoal}
+            reasoningMode={reasoningMode}
+            onChangeReasoningMode={setReasoningMode}
+            mpoConfig={mpoConfig}
+            wetLabMeasurements={wetLabMeasurements}
             onGenerateAiReport={handleGenerateAiReport}
             isGeneratingReport={isGeneratingReport}
             reportError={reportError}
@@ -741,21 +1311,56 @@ export default function App() {
         )}
 
         {activeTab === 'history' && (
-          <ResearchHistoryView
-            savedRuns={savedRuns}
-            user={user}
-            onSignInGoogle={handleSignInGoogle}
-            onSignOut={handleSignOut}
-            onSaveCurrentRun={handleSaveCurrentRun}
-            isSavingRun={isSavingRun}
-            saveFeedback={saveFeedback}
-            onRestoreRun={handleRestoreRun}
-            onDeleteRun={handleDeleteRun}
-          />
+          <Suspense fallback={lazyFallback}>
+            <ResearchHistoryView
+              currentRun={localizedRun}
+              researchGoal={effectiveResearchGoal}
+              chatTurns={chatTurns}
+              savedRuns={savedRuns}
+              user={user}
+              onSignInGoogle={handleSignInGoogle}
+              onSignOut={handleSignOut}
+              onSaveCurrentRun={handleSaveCurrentRun}
+              isSavingRun={isSavingRun}
+              saveFeedback={saveFeedback}
+              onRestoreRun={handleRestoreRun}
+              onDeleteRun={handleDeleteRun}
+              onImportBundle={handleImportBundle}
+              pipelineItems={pipelineItems}
+              onPromoteActiveLead={handlePromoteActiveRunLead}
+              onUpdatePipelineItem={handleUpdatePipelineItem}
+              onArchivePipelineItem={handleArchivePipelineItem}
+            />
+          </Suspense>
         )}
 
         {activeTab === 'platform' && (
-          <PlatformRoadmapView currentRun={localizedRun} />
+          <Suspense fallback={lazyFallback}>
+            <PlatformRoadmapView currentRun={localizedRun} />
+          </Suspense>
+        )}
+
+        {activeTab === 'product' && (
+          <Suspense fallback={lazyFallback}>
+            <ProductPage onNavigateTab={setActiveTab} />
+          </Suspense>
+        )}
+
+        {activeTab === 'auth' && (
+          <Suspense fallback={lazyFallback}>
+            <AuthAndAuditView
+              locale={locale}
+              user={user}
+              userProfile={userProfile}
+              visitorInfo={visitorInfo}
+              sessionId={sessionId}
+              guestLabel={guestLabel}
+              onSignInGoogle={handleSignInGoogle}
+              onSignOut={handleSignOut}
+              onSaveGuestLabel={handleSaveGuestLabel}
+              onGoToWorkspace={() => setActiveTab('workspace')}
+            />
+          </Suspense>
         )}
       </main>
 
@@ -765,6 +1370,15 @@ export default function App() {
             <span className="font-semibold text-slate-700">{t.brandName}</span>
             <span aria-hidden="true">·</span>
             <span>{t.footer.subtitle}</span>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              data-testid="app-version-label"
+              onClick={() => setActiveTab('product')}
+              className="font-mono font-semibold text-blue-700 hover:underline cursor-pointer"
+            >
+              {APP_VERSION}
+            </button>
           </span>
           <span>{t.footer.disclaimer}</span>
         </div>

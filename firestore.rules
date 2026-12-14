@@ -15,6 +15,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'kandodotang@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -29,6 +36,142 @@ service cloud.firestore {
 
     function isValidString(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 160 && val.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isValidIp(val) {
+      return val is string && val.size() >= 2 && val.size() <= 64 && val.matches('^[0-9a-fA-F:.,a-zA-Z_\\-]+$');
+    }
+
+    function parentRunPath(runId) {
+      return /databases/$(database)/documents/researchRuns/$(runId);
+    }
+
+    function isParentRunOwner(runId) {
+      return exists(parentRunPath(runId))
+        && get(parentRunPath(runId)).data.ownerId == request.auth.uid;
+    }
+
+    function isParentRunActiveOwner(runId) {
+      return exists(parentRunPath(runId))
+        && get(parentRunPath(runId)).data.ownerId == request.auth.uid
+        && get(parentRunPath(runId)).data.status == 'active';
+    }
+
+    // Nested Validation Blueprints (Anti-Value-Poisoning & Anti-DoW)
+    function isValidCandidateItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'name', 'smiles'])
+        && item.keys().hasOnly(['id', 'name', 'smiles'])
+        && isValidId(item.id) && item.id.size() <= 40
+        && isValidString(item.name, 1, 80)
+        && isValidString(item.smiles, 1, 500);
+    }
+
+    function isValidEvaluationSummary(item) {
+      return item is map
+        && item.keys().hasAll([
+          'moleculeId',
+          'name',
+          'smiles',
+          'rank',
+          'formula',
+          'mw',
+          'logP',
+          'tpsa',
+          'qed',
+          'lipinskiViolations',
+          'esolLogS',
+          'esolUncertainty',
+          'applicabilityDomain',
+          'tox21Risk',
+          'tox21Level',
+          'compositeScore',
+          'priorityTier',
+          'dockingAffinityKcal'
+        ])
+        && item.keys().hasOnly([
+          'moleculeId',
+          'name',
+          'smiles',
+          'rank',
+          'formula',
+          'mw',
+          'logP',
+          'tpsa',
+          'qed',
+          'lipinskiViolations',
+          'esolLogS',
+          'esolUncertainty',
+          'applicabilityDomain',
+          'tox21Risk',
+          'tox21Level',
+          'compositeScore',
+          'priorityTier',
+          'dockingAffinityKcal'
+        ])
+        && isValidId(item.moleculeId) && item.moleculeId.size() <= 40
+        && isValidString(item.name, 1, 80)
+        && isValidString(item.smiles, 1, 500)
+        && item.rank is int && item.rank >= 1 && item.rank <= 20
+        && isValidString(item.formula, 1, 40)
+        && item.mw is number && item.mw >= 1 && item.mw <= 5000
+        && item.logP is number && item.logP >= -20 && item.logP <= 20
+        && item.tpsa is number && item.tpsa >= 0 && item.tpsa <= 2000
+        && item.qed is number && item.qed >= 0 && item.qed <= 1
+        && item.lipinskiViolations is int && item.lipinskiViolations >= 0 && item.lipinskiViolations <= 4
+        && item.esolLogS is number && item.esolLogS >= -20 && item.esolLogS <= 10
+        && item.esolUncertainty is number && item.esolUncertainty >= 0 && item.esolUncertainty <= 10
+        && isValidString(item.applicabilityDomain, 1, 64)
+        && item.tox21Risk is number && item.tox21Risk >= 0 && item.tox21Risk <= 1
+        && isValidString(item.tox21Level, 1, 64)
+        && item.compositeScore is number && item.compositeScore >= 0 && item.compositeScore <= 100
+        && isValidString(item.priorityTier, 1, 64)
+        && item.dockingAffinityKcal is number && item.dockingAffinityKcal >= -25 && item.dockingAffinityKcal <= 10;
+    }
+
+    function isValidCandidateRationale(item) {
+      return item is map
+        && item.keys().hasAll(['moleculeName', 'assessment', 'caution'])
+        && item.keys().hasOnly(['moleculeName', 'assessment', 'caution'])
+        && isValidString(item.moleculeName, 1, 120)
+        && isValidString(item.assessment, 1, 800)
+        && isValidString(item.caution, 1, 500);
+    }
+
+    function isValidReasoningStep(step) {
+      return step is map
+        && step.keys().hasAll(['stage', 'evidence', 'conclusion', 'confidencePct'])
+        && step.keys().hasOnly(['stage', 'evidence', 'conclusion', 'confidencePct'])
+        && isValidString(step.stage, 1, 120)
+        && isValidString(step.evidence, 1, 500)
+        && isValidString(step.conclusion, 1, 500)
+        && step.confidencePct is number && step.confidencePct >= 0 && step.confidencePct <= 100;
+    }
+
+    function isValidRedTeamCritique(critique) {
+      return critique is map
+        && critique.keys().hasAll([
+          'decisionGate',
+          'counterArguments',
+          'unresolvedRisks',
+          'criticalAssayGate'
+        ])
+        && critique.keys().hasOnly([
+          'decisionGate',
+          'counterArguments',
+          'unresolvedRisks',
+          'criticalAssayGate'
+        ])
+        && critique.decisionGate in ['GO', 'CONDITIONAL_GO', 'NO_GO']
+        && critique.counterArguments is list && critique.counterArguments.size() <= 6
+        && (critique.counterArguments.size() == 0 || isValidString(critique.counterArguments[0], 1, 400))
+        && critique.unresolvedRisks is list && critique.unresolvedRisks.size() <= 6
+        && (critique.unresolvedRisks.size() == 0 || isValidString(critique.unresolvedRisks[0], 1, 400))
+        && isValidString(critique.criticalAssayGate, 1, 500);
     }
 
     function isValidAiReport(report) {
@@ -52,20 +195,34 @@ service cloud.firestore {
           'citedDocumentIds',
           'scientificDisclaimer',
           'generatedByModel',
-          'generatedAt'
+          'generatedAt',
+          'reasoningMode',
+          'reasoningTrace',
+          'redTeamCritique'
         ])
         && isValidString(report.executiveSummary, 1, 4000)
         && report.keyFindings is list && report.keyFindings.size() <= 15
-        && (report.keyFindings.size() == 0 || report.keyFindings[0] is string)
+        && (report.keyFindings.size() == 0 || isValidString(report.keyFindings[0], 1, 400))
         && isValidString(report.uncertaintyAndDomainNote, 1, 2500)
         && report.recommendedExperiments is list && report.recommendedExperiments.size() <= 15
-        && (report.recommendedExperiments.size() == 0 || report.recommendedExperiments[0] is string)
+        && (report.recommendedExperiments.size() == 0 || isValidString(report.recommendedExperiments[0], 1, 400))
         && report.citedDocumentIds is list && report.citedDocumentIds.size() <= 15
-        && (report.citedDocumentIds.size() == 0 || report.citedDocumentIds[0] is string)
+        && (report.citedDocumentIds.size() == 0 || isValidString(report.citedDocumentIds[0], 1, 64))
         && isValidString(report.scientificDisclaimer, 1, 1500)
         && isValidString(report.generatedByModel, 1, 80)
         && isValidString(report.generatedAt, 1, 64)
-        && (!('candidateRationales' in report) || (report.candidateRationales is list && report.candidateRationales.size() <= 20));
+        && (!('candidateRationales' in report) || (
+          report.candidateRationales is list
+          && report.candidateRationales.size() <= 20
+          && (report.candidateRationales.size() == 0 || isValidCandidateRationale(report.candidateRationales[0]))
+        ))
+        && (!('reasoningMode' in report) || (report.reasoningMode in ['standard', 'deep']))
+        && (!('reasoningTrace' in report) || (
+          report.reasoningTrace is list
+          && report.reasoningTrace.size() <= 6
+          && (report.reasoningTrace.size() == 0 || isValidReasoningStep(report.reasoningTrace[0]))
+        ))
+        && (!('redTeamCritique' in report) || isValidRedTeamCritique(report.redTeamCritique));
     }
 
     // Standalone Validation Blueprint for ResearchRun
@@ -127,14 +284,16 @@ service cloud.firestore {
         && data.topCandidateScore is number && data.topCandidateScore >= 0 && data.topCandidateScore <= 100
         && data.meanLogS is number && data.meanLogS >= -20 && data.meanLogS <= 10
         && data.meanToxRisk is number && data.meanToxRisk >= 0 && data.meanToxRisk <= 1
-        && data.bestDockingKcal is number && data.bestDockingKcal >= -20 && data.bestDockingKcal <= 5
+        && data.bestDockingKcal is number && data.bestDockingKcal >= -25 && data.bestDockingKcal <= 10
         && data.candidates is list && data.candidates.size() >= 1 && data.candidates.size() <= 20
-        && data.candidates[0] is map
-        && data.evaluationSummaries is list && data.evaluationSummaries.size() >= 1 && data.evaluationSummaries.size() <= 20
-        && data.evaluationSummaries[0] is map
+        && data.candidates.size() == data.candidateCount
+        && isValidCandidateItem(data.candidates[0])
+        && data.evaluationSummaries is list && data.evaluationSummaries.size() == data.candidates.size()
+        && isValidEvaluationSummary(data.evaluationSummaries[0])
         && data.retrievedDocIds is list && data.retrievedDocIds.size() <= 12
-        && (data.retrievedDocIds.size() == 0 || data.retrievedDocIds[0] is string)
+        && (data.retrievedDocIds.size() == 0 || isValidString(data.retrievedDocIds[0], 1, 64))
         && data.hasAiReport is bool
+        && data.hasAiReport == ('aiReport' in data)
         && (!('aiReport' in data) || isValidAiReport(data.aiReport))
         && data.status in ['active', 'archived']
         && data.createdAt is timestamp
@@ -166,19 +325,183 @@ service cloud.firestore {
         && data.role in ['user', 'assistant']
         && isValidString(data.content, 1, 6000)
         && data.citedDocIds is list && data.citedDocIds.size() <= 12
-        && (data.citedDocIds.size() == 0 || data.citedDocIds[0] is string)
+        && (data.citedDocIds.size() == 0 || isValidString(data.citedDocIds[0], 1, 64))
         && isValidString(data.modelName, 1, 80)
         && data.createdAt is timestamp;
     }
 
+    // Standalone Validation Blueprint for AssayFeedback (DMTA wet-lab measurements)
+    function isValidAssayFeedback(data, parentRunId) {
+      return data.keys().hasAll([
+          'runId',
+          'ownerId',
+          'moleculeId',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'runId',
+          'ownerId',
+          'moleculeId',
+          'measuredKiNm',
+          'measuredLogS',
+          'measuredToxPct',
+          'createdAt'
+        ])
+        && isValidId(data.runId) && data.runId == parentRunId
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && isValidId(data.moleculeId) && data.moleculeId.size() <= 40
+        && ('measuredKiNm' in data || 'measuredLogS' in data || 'measuredToxPct' in data)
+        && (!('measuredKiNm' in data) || (data.measuredKiNm is number && data.measuredKiNm >= 0.01 && data.measuredKiNm <= 1000000))
+        && (!('measuredLogS' in data) || (data.measuredLogS is number && data.measuredLogS >= -15 && data.measuredLogS <= 5))
+        && (!('measuredToxPct' in data) || (data.measuredToxPct is number && data.measuredToxPct >= 0 && data.measuredToxPct <= 100))
+        && data.createdAt is timestamp;
+    }
+
+    // Standalone Validation Blueprint for UserProfile (Strict PII Isolation)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'role',
+          'lastLoginIp',
+          'loginCount',
+          'createdAt',
+          'lastLoginAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'role',
+          'lastLoginIp',
+          'loginCount',
+          'createdAt',
+          'lastLoginAt'
+        ])
+        && isValidId(data.uid) && data.uid == userId
+        && isValidEmail(data.email)
+        && isValidString(data.displayName, 1, 120)
+        && (!('photoURL' in data) || isValidString(data.photoURL, 0, 500))
+        && data.role in ['researcher', 'admin']
+        && isValidIp(data.lastLoginIp)
+        && data.loginCount is int && data.loginCount >= 1 && data.loginCount <= 1000000
+        && data.createdAt is timestamp
+        && data.lastLoginAt is timestamp;
+    }
+
+    // Standalone Validation Blueprint for AccessLog (Append-Only Website Visit & IP Audit)
+    function isValidAccessLog(data) {
+      return data.keys().hasAll([
+          'uid',
+          'userEmail',
+          'displayName',
+          'ip',
+          'eventType',
+          'tabName',
+          'browser',
+          'os',
+          'deviceType',
+          'locale',
+          'sessionId',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'userEmail',
+          'displayName',
+          'ip',
+          'eventType',
+          'tabName',
+          'browser',
+          'os',
+          'deviceType',
+          'locale',
+          'sessionId',
+          'createdAt'
+        ])
+        && isValidId(data.uid) && data.uid == request.auth.uid
+        && isValidEmail(data.userEmail) && data.userEmail == request.auth.token.email
+        && isValidString(data.displayName, 1, 120)
+        && isValidIp(data.ip)
+        && data.eventType in ['page_visit', 'login', 'logout', 'tab_switch']
+        && isValidString(data.tabName, 1, 40)
+        && isValidString(data.browser, 1, 64)
+        && isValidString(data.os, 1, 64)
+        && data.deviceType in ['desktop', 'mobile', 'tablet', 'bot', 'unknown']
+        && data.locale in ['zh', 'ja', 'en']
+        && isValidId(data.sessionId) && data.sessionId.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    // Standalone Validation Blueprint for ProgramCandidate (v1.15.0 Cloud Program Pipeline)
+    function isValidProgramCandidate(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'programName',
+          'targetSymbol',
+          'moleculeName',
+          'smiles',
+          'stage',
+          'decision',
+          'mpoScore',
+          'fihDoseMg',
+          'logD74',
+          'bcsClass',
+          'reviewNote',
+          'reviewerEmail',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'programName',
+          'targetSymbol',
+          'moleculeName',
+          'smiles',
+          'stage',
+          'decision',
+          'mpoScore',
+          'fihDoseMg',
+          'logD74',
+          'bcsClass',
+          'reviewNote',
+          'reviewerEmail',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && (data.ownerId == request.auth.uid || isAdmin())
+        && isValidString(data.programName, 1, 100)
+        && isValidString(data.targetSymbol, 1, 40)
+        && isValidString(data.moleculeName, 1, 120)
+        && isValidString(data.smiles, 1, 500)
+        && data.stage in ['HIT', 'LEAD', 'PCC', 'PRE_IND']
+        && data.decision in ['PENDING', 'GO', 'HOLD', 'KILL']
+        && data.mpoScore is number && data.mpoScore >= 0 && data.mpoScore <= 100
+        && data.fihDoseMg is number && data.fihDoseMg >= 0.1 && data.fihDoseMg <= 5000
+        && data.logD74 is number && data.logD74 >= -10 && data.logD74 <= 12
+        && data.bcsClass in ['BCS I', 'BCS IIa', 'BCS IIb', 'BCS III', 'BCS IV']
+        && isValidString(data.reviewNote, 0, 600)
+        && isValidEmail(data.reviewerEmail)
+        && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Collection 1: /researchRuns/{runId}
     match /researchRuns/{runId} {
-      allow get: if isSignedIn()
+      allow get: if isVerifiedUser()
         && isValidId(runId)
         && existing().ownerId == request.auth.uid;
 
-      allow list: if isSignedIn()
-        && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser()
+        && existing().ownerId == request.auth.uid
+        && request.query.limit != null
+        && request.query.limit <= 30;
 
       allow create: if isVerifiedUser()
         && isValidId(runId)
@@ -216,24 +539,25 @@ service cloud.firestore {
 
       // Collection 2: /researchRuns/{runId}/chatMessages/{messageId}
       match /chatMessages/{messageId} {
-        allow get: if isSignedIn()
+        allow get: if isVerifiedUser()
           && isValidId(runId)
           && isValidId(messageId)
           && existing().ownerId == request.auth.uid
-          && get(/databases/$(database)/documents/researchRuns/$(runId)).data.ownerId == request.auth.uid;
+          && isParentRunOwner(runId);
 
-        allow list: if isSignedIn()
+        allow list: if isVerifiedUser()
           && isValidId(runId)
           && existing().ownerId == request.auth.uid
-          && get(/databases/$(database)/documents/researchRuns/$(runId)).data.ownerId == request.auth.uid;
+          && request.query.limit != null
+          && request.query.limit <= 40
+          && isParentRunOwner(runId);
 
         allow create: if isVerifiedUser()
           && isValidId(runId)
           && isValidId(messageId)
           && isValidChatMessage(incoming(), runId)
           && incoming().createdAt == request.time
-          && exists(/databases/$(database)/documents/researchRuns/$(runId))
-          && get(/databases/$(database)/documents/researchRuns/$(runId)).data.ownerId == request.auth.uid;
+          && isParentRunActiveOwner(runId);
 
         allow update: if false;
 
@@ -241,8 +565,161 @@ service cloud.firestore {
           && isValidId(runId)
           && isValidId(messageId)
           && existing().ownerId == request.auth.uid
-          && get(/databases/$(database)/documents/researchRuns/$(runId)).data.ownerId == request.auth.uid;
+          && isParentRunActiveOwner(runId);
       }
+
+      // Collection 3: /researchRuns/{runId}/assayFeedback/{entryId}
+      match /assayFeedback/{entryId} {
+        allow get: if isVerifiedUser()
+          && isValidId(runId)
+          && isValidId(entryId)
+          && existing().ownerId == request.auth.uid
+          && isParentRunOwner(runId);
+
+        allow list: if isVerifiedUser()
+          && isValidId(runId)
+          && existing().ownerId == request.auth.uid
+          && request.query.limit != null
+          && request.query.limit <= 30
+          && isParentRunOwner(runId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(runId)
+          && isValidId(entryId)
+          && isValidAssayFeedback(incoming(), runId)
+          && incoming().createdAt == request.time
+          && isParentRunActiveOwner(runId);
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(runId)
+          && isValidId(entryId)
+          && existing().ownerId == request.auth.uid
+          && isParentRunActiveOwner(runId);
+      }
+    }
+
+    // Collection 4: /users/{userId} (Strict PII Isolation & Anti-Privilege-Escalation)
+    match /users/{userId} {
+      allow get: if isVerifiedUser()
+        && isValidId(userId)
+        && (userId == request.auth.uid || isAdmin());
+
+      allow list: if isAdmin()
+        && request.query.limit != null
+        && request.query.limit <= 50;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().role == 'researcher'
+        && incoming().loginCount == 1
+        && incoming().createdAt == request.time
+        && incoming().lastLoginAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming(), userId)
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().email == request.auth.token.email
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().lastLoginAt == request.time
+        && incoming().loginCount == existing().loginCount + 1
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'photoURL',
+          'lastLoginIp',
+          'loginCount',
+          'lastLoginAt'
+        ]);
+
+      allow delete: if isAdmin()
+        && isValidId(userId);
+    }
+
+    // Collection 5: /accessLogs/{logId} (Append-Only Authenticated Visit & IP Audit)
+    match /accessLogs/{logId} {
+      allow get: if isVerifiedUser()
+        && isValidId(logId)
+        && (existing().uid == request.auth.uid || isAdmin());
+
+      allow list: if isVerifiedUser()
+        && (existing().uid == request.auth.uid || isAdmin())
+        && request.query.limit != null
+        && request.query.limit <= 100;
+
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAccessLog(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isAdmin()
+        && isValidId(logId);
+    }
+
+    // Collection 6: /admins/{adminUid} (Console-Managed Role Registry)
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser()
+        && isValidId(adminUid)
+        && adminUid == request.auth.uid;
+
+      allow list, write: if false;
+    }
+
+    // Collection 7: /programCandidates/{itemId} (v1.15.0 Cloud Program Pipeline Workspace)
+    match /programCandidates/{itemId} {
+      allow get: if isVerifiedUser()
+        && isValidId(itemId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isVerifiedUser()
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && request.query.limit != null
+        && request.query.limit <= 50;
+
+      allow create: if isVerifiedUser()
+        && isValidId(itemId)
+        && isValidProgramCandidate(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().reviewerEmail == request.auth.token.email
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(itemId)
+        && isValidProgramCandidate(incoming())
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && (existing().status != 'archived' || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          // Action 1: Update pipeline stage, Go/Hold/Kill decision, program name, or review note
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['stage', 'decision', 'reviewNote', 'programName', 'updatedAt'])
+            && incoming().status == 'active'
+          ) ||
+          // Action 2: Archive pipeline candidate (terminal state lock)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && incoming().status == 'archived'
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(itemId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
     }
   }
 }

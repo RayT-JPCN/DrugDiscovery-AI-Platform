@@ -76,6 +76,48 @@ const TARGET_LOCALE_OVERRIDES: Record<
       pathway: 'Viral Polyprotein Cleavage & Replication Cycle',
     },
   },
+  'TARGET-GCK': {
+    ja: {
+      name: 'グルコキナーゼ (Glucokinase · MODY2 / 遺伝性2型糖尿病グルコースセンサー)',
+      diseaseArea: '遺伝性2型糖尿病 (T2DM / MODY2) 膵β細胞機能修復',
+      bindingPocketNote: 'アロステリック活性化部位 (Arg63 主鎖水素結合、Tyr214/Tyr215 芳香族スタック、Val455 疎水性安定化領域)',
+      pathway: '膵β細胞解糖系 / グルコース応答性インスリン分泌 (GSIS) および肝グリコーゲン合成経路',
+    },
+    en: {
+      name: 'Glucokinase (Hexokinase-4 · MODY2 & Genetic Type 2 Diabetes Glucose Sensor)',
+      diseaseArea: 'Hereditary Type 2 Diabetes (T2DM / MODY2) β-Cell Function Restoration',
+      bindingPocketNote: 'Allosteric activator cleft (Arg63 backbone H-bond, Tyr214/Tyr215 π-clamp, Val455 hydrophobic core; MODY2 loss-of-function elevates glycemic threshold)',
+      pathway: 'Pancreatic β-Cell Glycolysis / Glucose-Stimulated Insulin Secretion (GSIS) & Hepatic Glycogen Synthesis',
+    },
+  },
+  'TARGET-PPARG': {
+    ja: {
+      name: 'ペルオキシソーム増殖因子活性化受容体γ (PPAR-γ · Pro12Ala 遺伝性2型糖尿病標的)',
+      diseaseArea: '遺伝性2型糖尿病 (T2DM) インスリン抵抗性・糖脂質代謝改善',
+      bindingPocketNote: 'Y字型リガンド結合ドメイン (His323/His449/Tyr473 AF-2 水素結合ネットワーク、Ser289/Cys285 選択性制御部位)',
+      pathway: '核内受容体転写制御 / インスリン感受性・脂肪細胞分化経路',
+    },
+    en: {
+      name: 'Peroxisome Proliferator-Activated Receptor Gamma (PPAR-γ · Pro12Ala rs1801282 Genetic T2DM)',
+      diseaseArea: 'Hereditary Type 2 Diabetes (T2DM) Insulin Sensitization & Metabolic Control',
+      bindingPocketNote: 'Y-shaped ligand-binding domain (His323/His449/Tyr473 AF-2 H-bond triad; Ser289/Cys285 full vs partial agonist switch)',
+      pathway: 'Nuclear Receptor Transcription / Insulin Sensitivity & Adipogenesis Pathway',
+    },
+  },
+  'TARGET-GLP1R': {
+    ja: {
+      name: 'グルカゴン様ペプチド-1 受容体 (GLP-1R · 遺伝性2型糖尿病 経口低分子作動標的)',
+      diseaseArea: '遺伝性2型糖尿病 (T2DM) インクレチン経路・血糖恒常性制御',
+      bindingPocketNote: 'クラスB GPCR 膜貫通結合ポケット (霊長類特異的 Trp33 キャップ、Arg380 塩橋、Lys197/Tyr205 水分子ネットワーク)',
+      pathway: 'cAMP-PKA / グルコース依存性インスリン分泌 (Incretin) 経路',
+    },
+    en: {
+      name: 'Glucagon-Like Peptide-1 Receptor (GLP-1R · Genetic T2DM Oral Small-Molecule GPCR)',
+      diseaseArea: 'Hereditary Type 2 Diabetes (T2DM) Incretin & Glycemic Homeostasis',
+      bindingPocketNote: 'Class B GPCR upper transmembrane cleft (primate-specific Trp33 lid, Arg380 salt bridge, Lys197/Tyr205 water network)',
+      pathway: 'cAMP-PKA / Glucose-Dependent Insulin Secretion (Incretin) Pathway',
+    },
+  },
 };
 
 export function getLocalizedTargets(locale: Locale): ProteinTarget[] {
@@ -108,6 +150,16 @@ const CANDIDATE_NAME_MAP: Record<string, { ja: string; en: string }> = {
   'MOL-NIRM': { ja: 'Nirmatrelvir Core (ニルマトレルビル骨格)', en: 'Nirmatrelvir Core' },
   'MOL-ENSI': { ja: 'Non-Covalent Triazine (非共有トリアジン候補)', en: 'Non-Covalent Triazine' },
   'MOL-BAIC': { ja: 'Baicalein (バイカレイン天然物)', en: 'Baicalein (Natural Product)' },
+  'MOL-DORZ': { ja: 'Dorzagliatin (ドルザグリアチン · HMS5552)', en: 'Dorzagliatin (HMS5552)' },
+  'MOL-PIRA': { ja: 'Piragliatin (ピラグリアチン · RO4389620)', en: 'Piragliatin (RO4389620)' },
+  'MOL-TTP399': { ja: 'TTP399 (カディセグリアチン · 肝選択的 GKA)', en: 'TTP399 (Cadisegliatin, Hepato-Selective)' },
+  'MOL-GLOB': { ja: 'Globalagliatin (LY2608204)', en: 'Globalagliatin (LY2608204)' },
+  'MOL-PIOG': { ja: 'Pioglitazone (ピオグリタゾン · TZD)', en: 'Pioglitazone (TZD)' },
+  'MOL-ROSI': { ja: 'Rosiglitazone (ロシグリタゾン · TZD)', en: 'Rosiglitazone (TZD)' },
+  'MOL-TELM': { ja: 'Telmisartan (テルミサルタン · 部分作動薬)', en: 'Telmisartan (Partial Agonist)' },
+  'MOL-DANU': { ja: 'Danuglipron (ダヌグリプロン · PF-06882961)', en: 'Danuglipron (PF-06882961)' },
+  'MOL-OAD2': { ja: 'TT-OAD2 Core (非ペプチド先導化合物)', en: 'TT-OAD2 Core (Non-Peptide Lead)' },
+  'MOL-BOC5': { ja: 'Boc5 Analog (低分子 GLP-1R 作動骨格)', en: 'Boc5 Analog (GLP-1R Agonist Core)' },
 };
 
 export function localizeCandidateName(id: string, fallbackName: string, locale: Locale): string {
@@ -167,6 +219,14 @@ const PRESET_OVERRIDES: Record<string, { ja: { name: string; category: string };
     ja: { name: 'Acetaminophen (アセトアミノフェン)', category: '基礎解熱鎮痛基準' },
     en: { name: 'Acetaminophen', category: 'Reference Analgesic' },
   },
+  'CC(C)C[C@@H](C(=O)NC1=NN(C=C1)C[C@H](CO)O)N2CC(=CC2=O)OC3=CC=CC=C3Cl': {
+    ja: { name: 'Dorzagliatin (ドルザグリアチン)', category: 'GCK アロステリック活性化薬 (T2DM)' },
+    en: { name: 'Dorzagliatin (HMS5552)', category: 'GCK Allosteric Activator (T2DM)' },
+  },
+  'CCC1=CN=C(C=C1)CCOC2=CC=C(C=C2)CC3C(=O)NC(=O)S3': {
+    ja: { name: 'Pioglitazone (ピオグリタゾン)', category: 'PPAR-γ インスリン抵抗性改善薬 (T2DM)' },
+    en: { name: 'Pioglitazone', category: 'PPAR-γ Insulin Sensitizer (T2DM)' },
+  },
 };
 
 export function getLocalizedPresets(locale: Locale) {
@@ -207,8 +267,26 @@ const DOC_TEXT_OVERRIDES: Record<string, { ja: string; en: string }> = {
     en: 'The Delaney ESOL benchmark demonstrates an interpretable aqueous solubility baseline using cLogP, MW, rotatable bonds, and aromatic proportion. Using Scaffold Split in DeepChem MoleculeNet prevents scaffold leakage and measures out-of-scaffold generalization.',
   },
   'DOC-UN-008': {
-    ja: 'MoleculeNet ベンチマークでは Tox21 多タスク毒性分類や ESOL 回帰において、GNN や Morgan 指紋ランダムフォレストに加え予測不確実性と適用領域 (Applicability Domain) を併記すべきであり、計算予測は実験検証を代替できないと強調しています。',
+    ja: {
+      text: 'MoleculeNet ベンチマークでは Tox21 多タスク毒性分類や ESOL 回帰において、GNN や Morgan 指紋ランダムフォレストに加え予測不確実性と適用領域 (Applicability Domain) を併記すべきであり、計算予測は実験検証を代替できないと強調しています。',
+    }.text,
     en: 'MoleculeNet emphasizes reporting prediction uncertainty and Applicability Domain alongside GraphConv GNN and Morgan-FP Random Forest benchmarks for Tox21 and ESOL, noting computational predictions cannot substitute for experimental validation.',
+  },
+  'DOC-PM-009': {
+    ja: 'ヒトグルコキナーゼ (GCK, UniProt P35557) のヘテロ接合性機能喪失変異は単一遺伝子糖尿病 MODY2 を引き起こし、GWAS 共通変異も 2 型糖尿病発症リスクを高めます。X 線結晶構造 (PDB: 1V4S / 4IXC) はドルザグリアチン等の GKA が Arg63–Tyr214–Tyr215 アロステリックポケットへ結合し活性閉構造を安定化することを実証しています。',
+    en: 'Heterozygous loss-of-function mutations in human Glucokinase (GCK, UniProt P35557) cause monogenic MODY2, and GWAS variants at GCK increase Type 2 Diabetes susceptibility. Crystal structures (PDB: 1V4S / 4IXC) reveal how allosteric activators (dorzagliatin, piragliatin) engage the Arg63–Tyr214–Tyr215 pocket to restore β-cell glucose sensing.',
+  },
+  'DOC-PM-010': {
+    ja: 'PPARG (UniProt P37231) の Pro12Ala (rs1801282) 変異は 2 型糖尿病に対する代表的な遺伝的保護ローカスです。結晶構造 (PDB: 2PRG) では完全作動薬ピオグリタゾン・ロシグリタゾンが His323/His449/Tyr473 と強固な水素結合を形成する一方、部分作動薬テルミサルタンはリン酸化制御により副作用を抑えつつ感受性を改善します。',
+    en: 'The PPARG (UniProt P37231) Pro12Ala (rs1801282) polymorphism is a classic GWAS-validated Type 2 Diabetes locus. Crystal structure PDB 2PRG demonstrates how full TZD agonists (pioglitazone, rosiglitazone) lock helix H12 via His323/His449/Tyr473 H-bonds, whereas partial agonist telmisartan modulates phosphorylation with fewer edema liabilities.',
+  },
+  'DOC-PM-011': {
+    ja: 'GLP1R (UniProt P43220) 遺伝子変異は空腹時血糖および 2 型糖尿病リスクと密接に関連します。クライオ電顕構造 (PDB: 6XOX, PMID: 33177239) および創薬研究 (PMID: 35647711) より、経口低分子作動薬ダヌグリプロンは霊長類特異的 Trp33 と Arg380 を介して cAMP シグナルを活性化することが示されています。',
+    en: 'GLP1R (UniProt P43220) coding variants influence fasting glycemia and T2DM risk. Cryo-EM (PDB: 6XOX, PMID: 33177239) and medicinal chemistry studies (PMID: 35647711) show non-peptide oral agonist danuglipron engages primate-specific Trp33 and Arg380 to drive cAMP signaling while requiring careful MW/LogP solubility trade-offs.',
+  },
+  'DOC-PM-012': {
+    ja: '2024–2025 年の DIAMANTE・UK Biobank・FinnGen 統合メンデルランダム化 (cis-pQTL MR) と共定位解析により、GCK・PPARG・GLP1R・KCNJ11・SLC30A8 に加え、膵β細胞高発現タンパク質 PAM が 2 型糖尿病の因果的創薬標的として優先順位付けされました。',
+    en: '2024–2025 multi-omics cis-pQTL Mendelian randomization and Bayesian colocalization across DIAMANTE, UK Biobank, and FinnGen corroborate classic genetic T2DM targets (GCK, PPARG, GLP1R, KCNJ11, SLC30A8) alongside pancreatic β-cell survival target PAM.',
   },
 };
 

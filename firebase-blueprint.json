@@ -72,7 +72,7 @@
         },
         "aiReport": {
           "type": "object",
-          "description": "Optional structured Gemini Scientific Evaluation & Report Agent output"
+          "description": "Optional structured Gemini Scientific Evaluation & Report Agent output including reasoningMode ('standard'|'deep'), bounded reasoningTrace (<=6 steps), and redTeamCritique (decisionGate, <=6 counterArguments, <=6 unresolvedRisks, criticalAssayGate <=500 chars)"
         },
         "status": {
           "type": "string",
@@ -155,6 +155,278 @@
         "modelName",
         "createdAt"
       ]
+    },
+    "AssayFeedback": {
+      "title": "AssayFeedback",
+      "description": "An append-only DMTA wet-lab experimental measurement (IC50/Ki, LogS, Tox%) scoped to a parent ResearchRun.",
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "moleculeId": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "measuredKiNm": {
+          "type": "number",
+          "description": "Optional experimental biochemical IC50/Ki in nM (0.01 to 1000000)"
+        },
+        "measuredLogS": {
+          "type": "number",
+          "description": "Optional experimental aqueous solubility LogS (-15 to 5)"
+        },
+        "measuredToxPct": {
+          "type": "number",
+          "description": "Optional experimental cytotoxicity/assay inhibition percentage (0 to 100)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "runId",
+        "ownerId",
+        "moleculeId",
+        "createdAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated researcher profile storing verified identity metadata, login counter, and most recent server-detected client IP. Strictly owner-or-admin readable.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["researcher", "admin"]
+        },
+        "lastLoginIp": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[0-9a-fA-F:.,a-zA-Z_\\-]+$"
+        },
+        "loginCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "role",
+        "lastLoginIp",
+        "loginCount",
+        "createdAt",
+        "lastLoginAt"
+      ]
+    },
+    "AccessLog": {
+      "title": "AccessLog",
+      "description": "Append-only website access audit record capturing authenticated user identity, server-detected IP address, timestamp, event type, active tab, and parsed client environment.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "ip": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[0-9a-fA-F:.,a-zA-Z_\\-]+$"
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["page_visit", "login", "logout", "tab_switch"]
+        },
+        "tabName": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "browser": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "os": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "deviceType": {
+          "type": "string",
+          "enum": ["desktop", "mobile", "tablet", "bot", "unknown"]
+        },
+        "locale": {
+          "type": "string",
+          "enum": ["zh", "ja", "en"]
+        },
+        "sessionId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "userEmail",
+        "displayName",
+        "ip",
+        "eventType",
+        "tabName",
+        "browser",
+        "os",
+        "deviceType",
+        "locale",
+        "sessionId",
+        "createdAt"
+      ]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Read-only console-provisioned admin registry document keyed by admin UID.",
+      "type": "object",
+      "properties": {
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["grantedAt"]
+    },
+    "ProgramCandidate": {
+      "title": "ProgramCandidate",
+      "description": "Cloud-synced drug discovery program pipeline candidate tracking Hit -> Lead -> PCC -> Pre-IND stage transitions, Go/Hold/Kill decision gate, key dry-lab metrics, and team review notes.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "programName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "targetSymbol": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "moleculeName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "smiles": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "stage": {
+          "type": "string",
+          "enum": ["HIT", "LEAD", "PCC", "PRE_IND"]
+        },
+        "decision": {
+          "type": "string",
+          "enum": ["PENDING", "GO", "HOLD", "KILL"]
+        },
+        "mpoScore": {
+          "type": "number"
+        },
+        "fihDoseMg": {
+          "type": "number"
+        },
+        "logD74": {
+          "type": "number"
+        },
+        "bcsClass": {
+          "type": "string",
+          "enum": ["BCS I", "BCS IIa", "BCS IIb", "BCS III", "BCS IV"]
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "reviewerEmail": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "programName",
+        "targetSymbol",
+        "moleculeName",
+        "smiles",
+        "stage",
+        "decision",
+        "mpoScore",
+        "fihDoseMg",
+        "logD74",
+        "bcsClass",
+        "reviewNote",
+        "reviewerEmail",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -169,6 +441,36 @@
         "$ref": "#/entities/AgentChatMessage"
       },
       "description": "Scientific Agent interactive chat turns bound to a parent research run."
+    },
+    "/researchRuns/{runId}/assayFeedback/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/AssayFeedback"
+      },
+      "description": "Append-only DMTA wet-lab experimental assay measurements bound to a parent research run."
+    },
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Strictly private per-user profile (email, login IP, login count) readable only by the owner or verified platform admin."
+    },
+    "/accessLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AccessLog"
+      },
+      "description": "Append-only authenticated website access and IP audit log entries, readable only by the log owner or verified platform admin."
+    },
+    "/admins/{adminUid}": {
+      "schema": {
+        "$ref": "#/entities/AdminRole"
+      },
+      "description": "Console-managed admin role registry; client writes and list queries are unconditionally denied."
+    },
+    "/programCandidates/{itemId}": {
+      "schema": {
+        "$ref": "#/entities/ProgramCandidate"
+      },
+      "description": "Owner-scoped drug discovery program pipeline candidates with stage progression, Go/Hold/Kill decision gate, and review notes."
     }
   }
 }

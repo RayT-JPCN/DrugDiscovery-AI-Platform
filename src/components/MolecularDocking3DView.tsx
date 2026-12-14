@@ -2,16 +2,29 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { ChevronDown, ChevronUp, RotateCcw } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, RotateCcw } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { ADVANCED_TRANSLATIONS } from '../i18n/advancedTranslations';
+import { ANALYTICS_TRANSLATIONS } from '../i18n/analyticsTranslations';
+import { V15_TRANSLATIONS } from '../i18n/v15Translations';
+import { V17_TRANSLATIONS } from '../i18n/v17Translations';
 import { getLocalizedTarget, localizeCandidateName } from '../i18n/localizedDatasets';
+import {
+  ALPHAFOLD_BAND_COLORS,
+  buildAlphaFoldProfile,
+} from '../scientific/analytics';
 import {
   runMolecularDocking,
   type DockingSimulationResult,
   type PocketResidue3D,
 } from '../scientific/docking';
+import { computeComplexInference } from '../scientific/inferenceEngine';
+import { exportCandidatesSdf, exportDockedComplexPdb } from '../scientific/chemExport';
 import type { ResearchProjectRun } from '../scientific/types';
+import { AlphaFoldConfidencePanel } from './AlphaFoldConfidencePanel';
+import { MutationalResistanceCard } from './MutationalResistanceCard';
+import { InteractionDiagram2DCard } from './InteractionDiagram2DCard';
+import { FepWaterMapCard } from './FepWaterMapCard';
 
 interface MolecularDocking3DViewProps {
   currentRun: ResearchProjectRun;
@@ -137,15 +150,17 @@ function buildProteinPocketHelices(): THREE.Group {
     roughness: 0.42,
     metalness: 0.18,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.78,
   });
+  helixMaterial.userData.ribbonRole = 'primary';
   const secondaryHelixMaterial = new THREE.MeshStandardMaterial({
     color: 0x64748b,
     roughness: 0.55,
     metalness: 0.12,
     transparent: true,
-    opacity: 0.58,
+    opacity: 0.66,
   });
+  secondaryHelixMaterial.userData.ribbonRole = 'secondary';
 
   // 4 sculpted backbone helices wrapping the binding cleft
   const helixPaths: [THREE.Vector3[], THREE.Material, number][] = [
@@ -250,18 +265,24 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
 }) => {
   const { locale } = useI18n();
   const d = ADVANCED_TRANSLATIONS[locale].docking;
+  const af = ANALYTICS_TRANSLATIONS[locale].alphafold;
+  const ciCopy = V15_TRANSLATIONS[locale].complexInference;
+  const guardrailCopy = V15_TRANSLATIONS[locale].xaiDiagnostics.guardrails;
+  const exportCopy = V17_TRANSLATIONS[locale].exports;
   const locTarget = getLocalizedTarget(currentRun.target, locale);
 
   const [selectedMolId, setSelectedMolId] = useState<string>(
     currentRun.evaluations[0]?.moleculeId ?? ''
   );
   const [selectedPoseIdx, setSelectedPoseIdx] = useState<number>(1);
+  const [colorMode, setColorMode] = useState<'domain' | 'plddt'>('plddt');
   const [showPocket, setShowPocket] = useState(true);
   const [showContacts, setShowContacts] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
   const [explodeFactor, setExplodeFactor] = useState(0);
   const [controlsOpen, setControlsOpen] = useState(true);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const effectiveEval = useMemo(() => {
     return (
@@ -274,6 +295,20 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     if (!effectiveEval) return null;
     return runMolecularDocking(effectiveEval, currentRun.target);
   }, [effectiveEval, currentRun.target]);
+
+  const alphaFoldProfile = useMemo(() => {
+    return buildAlphaFoldProfile(currentRun.target, dockingResult?.residues ?? []);
+  }, [currentRun.target, dockingResult]);
+
+  const complexInference = useMemo(() => {
+    if (!effectiveEval || !dockingResult) return null;
+    return computeComplexInference(
+      effectiveEval,
+      currentRun.target,
+      dockingResult,
+      alphaFoldProfile
+    );
+  }, [effectiveEval, currentRun.target, dockingResult, alphaFoldProfile]);
 
   const activePose = useMemo(() => {
     if (!dockingResult) return null;
@@ -490,10 +525,27 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       disposeObjectTree(child);
     }
 
-    // Apply pocket visibility & explode scale
+    // Apply pocket visibility, explode scale, and AlphaFold pLDDT vs domain ribbon colors
     pocketGroup.visible = showPocket;
     const pocketScale = 1 + explodeFactor * 0.28;
     pocketGroup.scale.setScalar(pocketScale);
+
+    const primaryDomBand = alphaFoldProfile.domains[1]?.band ?? 'very_high';
+    const secondaryDomBand = alphaFoldProfile.domains[2]?.band ?? 'confident';
+    const primaryRibbonColor =
+      colorMode === 'plddt' ? ALPHAFOLD_BAND_COLORS[primaryDomBand].int : 0x3b82f6;
+    const secondaryRibbonColor =
+      colorMode === 'plddt' ? ALPHAFOLD_BAND_COLORS[secondaryDomBand].int : 0x64748b;
+
+    pocketGroup.traverse((child) => {
+      const mat = (child as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+      if (!mat || !mat.userData) return;
+      if (mat.userData.ribbonRole === 'primary') {
+        mat.color.setHex(primaryRibbonColor);
+      } else if (mat.userData.ribbonRole === 'secondary') {
+        mat.color.setHex(secondaryRibbonColor);
+      }
+    });
 
     // Transform ligand according to active docking pose
     const poseOffset = new THREE.Vector3(...activePose.offset);
@@ -579,10 +631,18 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     }
 
     // Pocket residue sidechains, anchor nodes, labels, and dashed interaction contacts
+    const plddtByResidueId = new Map(
+      alphaFoldProfile.residueConfidences.map((rc) => [rc.residueId, rc])
+    );
+
     for (const res of dockingResult.residues) {
       const resPos = new THREE.Vector3(res.x, res.y, res.z).multiplyScalar(pocketScale);
       const outerStemPos = resPos.clone().multiplyScalar(1.24);
-      const roleColor = ROLE_COLOR[res.role] ?? 0x38bdf8;
+      const plddtInfo = plddtByResidueId.get(res.id);
+      const roleColor =
+        colorMode === 'plddt' && plddtInfo
+          ? plddtInfo.colorInt
+          : (ROLE_COLOR[res.role] ?? 0x38bdf8);
 
       if (showPocket) {
         const nodeMat = new THREE.MeshStandardMaterial({
@@ -605,7 +665,11 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       }
 
       if (showLabels) {
-        const sprite = makeResidueLabelSprite(res.label, roleColor);
+        const labelText =
+          colorMode === 'plddt' && plddtInfo
+            ? `${res.label} (${plddtInfo.plddt.toFixed(0)})`
+            : res.label;
+        const sprite = makeResidueLabelSprite(labelText, roleColor);
         sprite.position.copy(resPos).add(new THREE.Vector3(0, 0.52, 0));
         residueGroup.add(sprite);
       }
@@ -628,7 +692,16 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     }
 
     requestRender();
-  }, [dockingResult, activePose, showPocket, showContacts, showLabels, explodeFactor]);
+  }, [
+    dockingResult,
+    activePose,
+    alphaFoldProfile,
+    colorMode,
+    showPocket,
+    showContacts,
+    showLabels,
+    explodeFactor,
+  ]);
 
   if (!dockingResult || !activePose) {
     return null;
@@ -652,7 +725,7 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
           <p className="text-sm text-slate-600 leading-relaxed">{d.subtitle}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-end gap-2.5 shrink-0">
           <div className="space-y-1">
             <label htmlFor="docking-mol-select" className="block text-[11px] text-slate-500">
               {d.selectCandidate}
@@ -674,8 +747,54 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
               ))}
             </select>
           </div>
+          <button
+            type="button"
+            data-testid="export-pdb-btn"
+            onClick={() => {
+              const pdbText = exportDockedComplexPdb(dockingResult, currentRun.target, activePose.poseIndex);
+              const blob = new Blob([pdbText], { type: 'chemical/x-pdb;charset=utf-8' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `${currentRun.target.symbol}_${dockingResult.moleculeId}_pose${activePose.poseIndex}.pdb`;
+              a.click();
+              URL.revokeObjectURL(url);
+              setExportNotice(`${exportCopy.exportDoneToast} (.pdb)`);
+              setTimeout(() => setExportNotice(null), 2600);
+            }}
+            className="h-9 px-3 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{exportCopy.exportPdbBtn}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="export-sdf-btn"
+            onClick={() => {
+              const sdfText = exportCandidatesSdf(currentRun.evaluations, currentRun.target);
+              const blob = new Blob([sdfText], { type: 'chemical/x-mdl-sdfile;charset=utf-8' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `${currentRun.researchId}_${currentRun.target.symbol}_library.sdf`;
+              a.click();
+              URL.revokeObjectURL(url);
+              setExportNotice(`${exportCopy.exportDoneToast} (.sdf)`);
+              setTimeout(() => setExportNotice(null), 2600);
+            }}
+            className="h-9 px-3 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{exportCopy.exportSdfLibBtn}</span>
+          </button>
         </div>
       </div>
+
+      {exportNotice && (
+        <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-3.5 py-2">
+          ✓ {exportNotice}
+        </div>
+      )}
 
       {/* Quantitative Docking KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
@@ -725,10 +844,61 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
           <span>
             {locTarget.symbol} · PDB {locTarget.pdbId}
           </span>
-          <span className="text-sky-400">━ H-Bond</span>
-          <span className="text-amber-400">━ Covalent</span>
-          <span className="text-emerald-400">━ Hydrophobic</span>
-          <span className="text-purple-400">━ π-Stack</span>
+          {colorMode === 'plddt' ? (
+            <>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-xs bg-[#0053D6] inline-block" />
+                &gt;90
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-xs bg-[#65CBF3] inline-block" />
+                70–90
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-xs bg-[#FFDB13] inline-block" />
+                50–70
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-xs bg-[#FF7D45] inline-block" />
+                &lt;50
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="text-sky-400">━ H-Bond</span>
+              <span className="text-amber-400">━ Covalent</span>
+              <span className="text-emerald-400">━ Hydrophobic</span>
+              <span className="text-purple-400">━ π-Stack</span>
+            </>
+          )}
+        </div>
+
+        {/* Top-right 3D color mode toggle (pLDDT vs Pocket Role) */}
+        <div className="absolute top-3 right-3 z-10 flex items-center gap-1 p-1 rounded bg-slate-950/90 border border-slate-800 text-[11px]">
+          <button
+            type="button"
+            data-testid="docking-color-plddt"
+            onClick={() => setColorMode('plddt')}
+            className={`px-2 py-0.5 rounded font-medium cursor-pointer transition-colors ${
+              colorMode === 'plddt'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            {af.modePlddt}
+          </button>
+          <button
+            type="button"
+            data-testid="docking-color-domain"
+            onClick={() => setColorMode('domain')}
+            className={`px-2 py-0.5 rounded font-medium cursor-pointer transition-colors ${
+              colorMode === 'domain'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            {af.modeDomain}
+          </button>
         </div>
 
         {/* Isolated WebGL canvas mount */}
@@ -842,6 +1012,7 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
                 <tr className="border-b border-slate-200 text-[11px] text-slate-500">
                   <th className="py-2 pr-3">{d.colPose}</th>
                   <th className="py-2 px-2 text-right">{d.colAffinity}</th>
+                  <th className="py-2 px-2 text-right">{ciCopy.boltzmannCol}</th>
                   <th className="py-2 px-2 text-right">{d.colRmsd}</th>
                   <th className="py-2 px-2 text-right">{d.colHBonds}</th>
                   <th className="py-2 pl-2 text-right">{d.colHydrophobic}</th>
@@ -850,6 +1021,9 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
               <tbody className="divide-y divide-slate-100">
                 {dockingResult.poses.map((pose) => {
                   const selected = pose.poseIndex === activePose.poseIndex;
+                  const boltz = complexInference?.poseBoltzmannWeights.find(
+                    (b) => b.poseIndex === pose.poseIndex
+                  );
                   return (
                     <tr
                       key={pose.poseIndex}
@@ -863,6 +1037,9 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
                       </td>
                       <td className="py-2.5 px-2 text-right font-mono font-semibold tabular-nums text-blue-700">
                         {pose.affinityKcalMol.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono font-semibold tabular-nums text-emerald-700">
+                        {boltz ? `${(boltz.probability * 100).toFixed(1)}%` : '—'}
                       </td>
                       <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-600">
                         {pose.rmsdLb.toFixed(2)} / {pose.rmsdUb.toFixed(2)}
@@ -915,6 +1092,116 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
           </div>
         </section>
       </div>
+
+      {/* AlphaFold 3 Complex Interface Inference Card */}
+      {complexInference && (
+        <section
+          aria-label={ciCopy.sectionTitle}
+          data-testid="af3-complex-inference-panel"
+          className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
+        >
+          <div className="border-b border-slate-100 pb-3 space-y-1">
+            <h2 className="text-base font-semibold text-slate-900">{ciCopy.sectionTitle}</h2>
+            <p className="text-xs text-slate-500 leading-relaxed">{ciCopy.sectionSubtitle}</p>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+            <div className="bg-slate-50 border border-slate-200 rounded-md p-3">
+              <div className="text-[11px] text-slate-500">{ciCopy.ipTmLabel}</div>
+              <div className="text-lg font-mono font-bold tabular-nums text-blue-700 mt-0.5">
+                {complexInference.ipTm.toFixed(3)}
+              </div>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-md p-3">
+              <div className="text-[11px] text-slate-500">{ciCopy.rankingScoreLabel}</div>
+              <div className="text-lg font-mono font-bold tabular-nums text-slate-900 mt-0.5">
+                {complexInference.af3RankingScore.toFixed(3)}
+              </div>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-md p-3">
+              <div className="text-[11px] text-slate-500">{ciCopy.topPoseProbLabel}</div>
+              <div className="text-lg font-mono font-bold tabular-nums text-emerald-700 mt-0.5">
+                {(complexInference.topPoseDominance * 100).toFixed(1)}%
+              </div>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-md p-3">
+              <div className="text-[11px] text-slate-500">{ciCopy.strainLabel}</div>
+              <div className="text-lg font-mono font-bold tabular-nums text-slate-900 mt-0.5">
+                +{complexInference.inducedFitStrainKcal.toFixed(2)}
+              </div>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-md p-3">
+              <div className="text-[11px] text-slate-500">{ciCopy.pocketFillLabel}</div>
+              <div className="text-lg font-mono font-bold tabular-nums text-slate-900 mt-0.5">
+                {Math.round(complexInference.pocketFillRatio * 100)}%
+              </div>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-md p-3">
+              <div className="text-[11px] text-slate-500">{ciCopy.conformalAffinityLabel}</div>
+              <div className="text-xs font-mono font-bold tabular-nums text-slate-900 mt-2">
+                [{complexInference.conformalAffinity90[0].toFixed(2)},{' '}
+                {complexInference.conformalAffinity90[1].toFixed(2)}]
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <span className="text-[11px] font-medium text-slate-500 mr-1">
+              {ciCopy.guardrailsTitle}:
+            </span>
+            {complexInference.guardrails.map((gId) => {
+              const g = guardrailCopy[gId];
+              const cls =
+                g.tone === 'good'
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : g.tone === 'warn'
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : 'bg-rose-50 text-rose-800 border-rose-200';
+              return (
+                <span key={gId} className={`text-[11px] px-2 py-0.5 rounded border ${cls}`}>
+                  {g.label}
+                </span>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* 2D Protein-Ligand Interaction Diagram (PoseView Style + Vector SVG Export) */}
+      <InteractionDiagram2DCard
+        docking={dockingResult}
+        targetSymbol={locTarget.symbol}
+        moleculeName={
+          effectiveEval
+            ? localizeCandidateName(effectiveEval.moleculeId, effectiveEval.name, locale)
+            : dockingResult.moleculeName
+        }
+      />
+
+      {/* FEP Relative Binding Free Energy Network & Pocket WaterMap Displacement */}
+      <FepWaterMapCard
+        evaluations={currentRun.evaluations}
+        target={currentRun.target}
+        selectedMoleculeId={effectiveEval?.moleculeId}
+        onSelectMolecule={(id) => {
+          setSelectedMolId(id);
+          setSelectedPoseIdx(1);
+        }}
+      />
+
+      {/* Target Pocket Mutational Resistance Inference (ΔΔG_mut & Ki Fold Shift) */}
+      <MutationalResistanceCard
+        evaluations={currentRun.evaluations}
+        target={currentRun.target}
+        selectedMoleculeId={effectiveEval?.moleculeId ?? ''}
+        onSelectMolecule={(id) => {
+          setSelectedMolId(id);
+          setSelectedPoseIdx(1);
+        }}
+      />
+
+      {/* AlphaFold DB v4 Structural Confidence & PAE Matrix */}
+      <AlphaFoldConfidencePanel profile={alphaFoldProfile} />
 
       <p className="text-xs text-slate-500">{d.boundaryNote}</p>
     </div>

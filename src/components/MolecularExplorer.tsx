@@ -1,30 +1,48 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, Check, Plus } from 'lucide-react';
+import { Copy, Check, Plus, RotateCcw, Sparkles, Undo2 } from 'lucide-react';
 import { analyzeMolecule, tanimotoSimilarity } from '../scientific/smiles';
 import { predictEsolSolubility, predictTox21 } from '../scientific/predictions';
+import {
+  applyFragmentModification,
+  computeAtomRiskAnnotations,
+  FRAGMENT_PALETTE,
+  type AtomRiskCategory,
+  type FragmentPaletteItem,
+} from '../scientific/clinicalDoseAndSketcher';
 import { Molecule2DViewer } from './Molecule2DViewer';
 import { MorganFingerprintBar } from './ScientificCharts';
+import { LeadOptimizationPanel } from './LeadOptimizationPanel';
+import { BeamSearchOptimizerCard } from './BeamSearchOptimizerCard';
+import { SynthesisPainsCard } from './SynthesisPainsCard';
+import { CypSoftSpotCard } from './CypSoftSpotCard';
+import { BioisostereHopCard } from './BioisostereHopCard';
+import { SarRGroupWorkbenchCard } from './SarRGroupWorkbenchCard';
 import { useI18n } from '../i18n/I18nContext';
 import { getLocalizedPresets } from '../i18n/localizedDatasets';
+import { V111_COPY } from '../i18n/v111Translations';
+import { V112_COPY } from '../i18n/v112Translations';
 import {
   translateApplicabilityDomain,
   translateRiskLevel,
   translateSolubilityClass,
 } from '../i18n/translations';
-import type { MoleculeAnalysisResult } from '../scientific/types';
+import type { MoleculeAnalysisResult, ProteinTarget } from '../scientific/types';
 
 interface MolecularExplorerProps {
   initialSmiles: string;
   initialName: string;
+  activeTarget: ProteinTarget;
   onAddToWorkspace: (name: string, smiles: string) => string | null;
 }
 
 export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
   initialSmiles,
   initialName,
+  activeTarget,
   onAddToWorkspace,
 }) => {
   const { locale, t } = useI18n();
+  const v111 = V111_COPY[locale];
   const presets = useMemo(() => getLocalizedPresets(locale), [locale]);
 
   const [smilesInput, setSmilesInput] = useState(initialSmiles);
@@ -37,6 +55,34 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
   const [addedFeedback, setAddedFeedback] = useState<string | null>(null);
+
+  // v1.11.0: 2D Atom Risk Layer Toggles & Interactive Fragment Sketcher History
+  const [riskLayers, setRiskLayers] = useState<Record<AtomRiskCategory, boolean>>({
+    pains: true,
+    cyp: true,
+    herg: true,
+  });
+  const [fragmentHistory, setFragmentHistory] = useState<
+    Array<{ smiles: string; name: string; applied: string }>
+  >([]);
+  const [baselineSnapshot, setBaselineSnapshot] = useState<{
+    mw: number;
+    logP: number;
+    logS: number;
+    smiles: string;
+    name: string;
+  } | null>(() => {
+    const res = analyzeMolecule(initialSmiles, { name: initialName });
+    if (!res.success) return null;
+    const esol = predictEsolSolubility(res.descriptors);
+    return {
+      mw: res.descriptors.molecularWeight,
+      logP: res.descriptors.logP,
+      logS: esol.logS,
+      smiles: initialSmiles,
+      name: initialName,
+    };
+  });
 
   const runAnalysis = async (smilesToParse: string, nameLabel?: string) => {
     setErrorMsg(null);
@@ -75,6 +121,18 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
   const handleSelectPreset = (preset: { name: string; smiles: string }) => {
     setSmilesInput(preset.smiles);
     setMolName(preset.name);
+    setFragmentHistory([]);
+    const parsed = analyzeMolecule(preset.smiles, { name: preset.name });
+    if (parsed.success) {
+      const esol = predictEsolSolubility(parsed.descriptors);
+      setBaselineSnapshot({
+        mw: parsed.descriptors.molecularWeight,
+        logP: parsed.descriptors.logP,
+        logS: esol.logS,
+        smiles: preset.smiles,
+        name: preset.name,
+      });
+    }
     runAnalysis(preset.smiles, preset.name);
   };
 
@@ -84,6 +142,57 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
     const tox21 = predictTox21(analysis.descriptors);
     return { esol, tox21 };
   }, [analysis]);
+
+  const atomRiskMap = useMemo(() => {
+    if (!analysis) return null;
+    return computeAtomRiskAnnotations(
+      analysis.graph,
+      analysis.descriptors.canonicalSmiles,
+      analysis.descriptors.logP
+    );
+  }, [analysis]);
+
+  const handleApplyFragment = (frag: FragmentPaletteItem) => {
+    if (!analysis) return;
+    setErrorMsg(null);
+    const mod = applyFragmentModification(smilesInput || analysis.descriptors.canonicalSmiles, frag.id);
+    if (!mod.success || !mod.analysis) {
+      setErrorMsg(mod.error ?? 'Fragment attachment failed');
+      return;
+    }
+    const baseName = molName.trim() || analysis.name || 'Molecule';
+    const nextName = `${baseName.replace(/\s*\[.*\]$/, '')} [${frag.symbol}]`;
+    setFragmentHistory((prev) => [
+      ...prev.slice(-9),
+      { smiles: smilesInput, name: molName, applied: frag.symbol },
+    ]);
+    setSmilesInput(mod.nextSmiles);
+    setMolName(nextName);
+    setAnalysis({ ...mod.analysis, name: nextName });
+  };
+
+  const handleUndoFragment = () => {
+    if (fragmentHistory.length === 0) return;
+    const prev = fragmentHistory[fragmentHistory.length - 1];
+    setFragmentHistory((h) => h.slice(0, -1));
+    setSmilesInput(prev.smiles);
+    setMolName(prev.name);
+    const parsed = analyzeMolecule(prev.smiles, { name: prev.name });
+    if (parsed.success) {
+      setAnalysis(parsed);
+    }
+  };
+
+  const handleResetToParent = () => {
+    if (!baselineSnapshot) return;
+    setFragmentHistory([]);
+    setSmilesInput(baselineSnapshot.smiles);
+    setMolName(baselineSnapshot.name);
+    const parsed = analyzeMolecule(baselineSnapshot.smiles, { name: baselineSnapshot.name });
+    if (parsed.success) {
+      setAnalysis(parsed);
+    }
+  };
 
   const similarPresets = useMemo(() => {
     if (!analysis) return [];
@@ -264,12 +373,190 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
                 </span>
               </div>
 
+              {/* v1.11.0: 2D Atom Risk Highlighting Layer Toggles */}
+              {atomRiskMap && (
+                <div
+                  data-testid="atom-risk-toolbar"
+                  className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-md px-3 py-2"
+                >
+                  <span className="text-[11px] font-semibold text-slate-700">
+                    {v111.sketcher.riskHighlightTitle}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        {
+                          key: 'pains' as const,
+                          label: v111.sketcher.togglePains,
+                          count: atomRiskMap.counts.pains,
+                          activeCls: 'bg-rose-50 text-rose-800 border-rose-300',
+                        },
+                        {
+                          key: 'cyp' as const,
+                          label: v111.sketcher.toggleCyp,
+                          count: atomRiskMap.counts.cyp,
+                          activeCls: 'bg-amber-50 text-amber-800 border-amber-300',
+                        },
+                        {
+                          key: 'herg' as const,
+                          label: v111.sketcher.toggleHerg,
+                          count: atomRiskMap.counts.herg,
+                          activeCls: 'bg-violet-50 text-violet-800 border-violet-300',
+                        },
+                      ]
+                    ).map((layer) => (
+                      <button
+                        key={layer.key}
+                        type="button"
+                        data-testid={`risk-toggle-${layer.key}`}
+                        onClick={() =>
+                          setRiskLayers((prev) => ({ ...prev, [layer.key]: !prev[layer.key] }))
+                        }
+                        className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                          riskLayers[layer.key]
+                            ? layer.activeCls
+                            : 'bg-white text-slate-400 border-slate-200 line-through'
+                        }`}
+                      >
+                        {layer.label} ({layer.count})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <Molecule2DViewer
                 graph={analysis.graph}
                 title={displayAnalysisName}
                 formula={analysis.descriptors.formula}
                 heightClass="h-[360px]"
+                atomHighlights={atomRiskMap?.atomRisks}
+                activeRiskLayers={riskLayers}
               />
+
+              {/* Flagged Motif Legend */}
+              {atomRiskMap && atomRiskMap.summaries.length > 0 ? (
+                <div className="flex flex-wrap gap-2 text-[11px]">
+                  {atomRiskMap.summaries.map((s) => (
+                    <span
+                      key={s.category}
+                      className={`px-2 py-0.5 rounded border font-medium ${
+                        s.category === 'pains'
+                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                          : s.category === 'cyp'
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : 'bg-violet-50 text-violet-800 border-violet-200'
+                      }`}
+                    >
+                      {s.category.toUpperCase()}: {s.motif}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-1.5">
+                  ✓ {v111.sketcher.noRisksDetected}
+                </div>
+              )}
+
+              {/* v1.11.0: Interactive MedChem Fragment Sketcher Bar */}
+              <div
+                data-testid="fragment-sketcher-bar"
+                className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-teal-600" />
+                    <span className="text-xs font-semibold text-slate-900">
+                      {v111.sketcher.fragmentBarTitle}
+                    </span>
+                  </div>
+                  {fragmentHistory.length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="fragment-undo-btn"
+                        onClick={handleUndoFragment}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded cursor-pointer"
+                      >
+                        <Undo2 className="w-3 h-3" />
+                        {v111.sketcher.undoBtn}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="fragment-reset-btn"
+                        onClick={handleResetToParent}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        {v111.sketcher.resetParentBtn}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-600">{v111.sketcher.fragmentBarSubtitle}</p>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {FRAGMENT_PALETTE.map((frag) => {
+                    const hint =
+                      locale === 'ja'
+                        ? frag.effectHintJa
+                        : locale === 'en'
+                          ? frag.effectHintEn
+                          : frag.effectHintZh;
+                    return (
+                      <button
+                        key={frag.id}
+                        type="button"
+                        data-testid={`frag-btn-${frag.id}`}
+                        onClick={() => handleApplyFragment(frag)}
+                        className="text-left px-2.5 py-2 rounded-md bg-white hover:bg-teal-50 border border-slate-200 hover:border-teal-300 transition-colors cursor-pointer"
+                      >
+                        <div className="text-xs font-mono font-bold text-slate-900">
+                          {frag.symbol}
+                        </div>
+                        <div className="text-[10px] text-slate-500 truncate mt-0.5">{hint}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {fragmentHistory.length > 0 && baselineSnapshot && (
+                  <div
+                    data-testid="fragment-delta-strip"
+                    className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 text-[11px] font-mono"
+                  >
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="text-teal-800 font-semibold">
+                        {v111.sketcher.appliedPrefix}: {fragmentHistory.map((h) => h.applied).join(' → ')}
+                      </span>
+                      <span className="text-slate-700">
+                        {v111.sketcher.deltaMw}:{' '}
+                        {analysis.descriptors.molecularWeight - baselineSnapshot.mw >= 0 ? '+' : ''}
+                        {(analysis.descriptors.molecularWeight - baselineSnapshot.mw).toFixed(1)} Da
+                      </span>
+                      <span className="text-slate-700">
+                        {v111.sketcher.deltaLogP}:{' '}
+                        {analysis.descriptors.logP - baselineSnapshot.logP >= 0 ? '+' : ''}
+                        {(analysis.descriptors.logP - baselineSnapshot.logP).toFixed(2)}
+                      </span>
+                      <span className="text-slate-700">
+                        {v111.sketcher.deltaLogS}:{' '}
+                        {quickPredictions.esol.logS - baselineSnapshot.logS >= 0 ? '+' : ''}
+                        {(quickPredictions.esol.logS - baselineSnapshot.logS).toFixed(2)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="fragment-add-candidate-btn"
+                      onClick={handleAddWorkspace}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-700 hover:bg-teal-800 text-white font-sans text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-3 h-3" />
+                      {V112_COPY[locale].candidateLoop.addFragmentBtn}
+                    </button>
+                  </div>
+                )}
+              </div>
 
               <MorganFingerprintBar onBits={analysis.descriptors.morganOnBits} />
 
@@ -510,6 +797,87 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
             </section>
           </div>
         </div>
+      )}
+
+      {analysis && (
+        <SarRGroupWorkbenchCard
+          parentSmiles={analysis.descriptors.canonicalSmiles}
+          parentName={displayAnalysisName}
+          target={activeTarget}
+          onApplyToEditor={(nextName, nextSmiles) => {
+            setSmilesInput(nextSmiles);
+            setMolName(nextName);
+            runAnalysis(nextSmiles, nextName);
+          }}
+          onAddToPool={onAddToWorkspace}
+        />
+      )}
+
+      {analysis && (
+        <SynthesisPainsCard
+          smiles={analysis.descriptors.canonicalSmiles}
+          name={displayAnalysisName}
+        />
+      )}
+
+      {analysis && (
+        <CypSoftSpotCard
+          smiles={analysis.descriptors.canonicalSmiles}
+          moleculeName={displayAnalysisName}
+          onInspectAnalog={(analogSmiles, analogName) => {
+            setSmilesInput(analogSmiles);
+            setMolName(analogName);
+            runAnalysis(analogSmiles, analogName);
+          }}
+        />
+      )}
+
+      {analysis && (
+        <BioisostereHopCard
+          smiles={analysis.descriptors.canonicalSmiles}
+          moleculeName={displayAnalysisName}
+          target={activeTarget}
+          onInspectAnalog={(analogSmiles, analogName) => {
+            setSmilesInput(analogSmiles);
+            setMolName(analogName);
+            runAnalysis(analogSmiles, analogName);
+          }}
+          onAddToWorkspace={(analogSmiles, analogName) => {
+            const err = onAddToWorkspace(analogName, analogSmiles);
+            setAddedFeedback(err ?? `${analogName} ✓`);
+          }}
+        />
+      )}
+
+      {analysis && (
+        <LeadOptimizationPanel
+          parentSmiles={analysis.descriptors.canonicalSmiles}
+          parentName={displayAnalysisName}
+          activeTarget={activeTarget}
+          onInspectAnalog={(analogSmiles, analogName) => {
+            setSmilesInput(analogSmiles);
+            setMolName(analogName);
+            runAnalysis(analogSmiles, analogName);
+          }}
+          onAddToWorkspace={onAddToWorkspace}
+        />
+      )}
+
+      {analysis && (
+        <BeamSearchOptimizerCard
+          parentSmiles={analysis.descriptors.canonicalSmiles}
+          parentName={displayAnalysisName}
+          activeTarget={activeTarget}
+          onInspectAnalog={(analogSmiles, analogName) => {
+            setSmilesInput(analogSmiles);
+            setMolName(analogName);
+            runAnalysis(analogSmiles, analogName);
+          }}
+          onAddToWorkspace={(analogSmiles, analogName) => {
+            const err = onAddToWorkspace(analogName, analogSmiles);
+            setAddedFeedback(err ?? `${analogName} ✓`);
+          }}
+        />
       )}
     </div>
   );

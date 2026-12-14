@@ -3,6 +3,7 @@ import { ArrowRight, Plus, Save, Trash2 } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { ADVANCED_TRANSLATIONS } from '../i18n/advancedTranslations';
 import { BatchImportPanel } from './BatchImportPanel';
+import { LiveBiomedLookup } from './LiveBiomedLookup';
 import {
   getLocalizedTarget,
   getLocalizedTargets,
@@ -24,7 +25,9 @@ import type {
 
 interface ResearchWorkspaceProps {
   selectedTarget: ProteinTarget;
+  customTargets: ProteinTarget[];
   onChangeTarget: (targetId: string) => void;
+  onLoadLiveTarget: (target: ProteinTarget) => void;
   candidates: CandidateInputItem[];
   onAddCandidate: (name: string, smiles: string) => string | null;
   onBatchImportCandidates: (items: CandidateInputItem[]) => void;
@@ -45,7 +48,9 @@ interface ResearchWorkspaceProps {
 
 export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
   selectedTarget,
+  customTargets,
   onChangeTarget,
+  onLoadLiveTarget,
   candidates,
   onAddCandidate,
   onBatchImportCandidates,
@@ -71,6 +76,7 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
   const [showFullSeq, setShowFullSeq] = useState(false);
 
   const localizedTargets = getLocalizedTargets(locale);
+  const allDropdownTargets = [...localizedTargets, ...customTargets];
   const locTarget = getLocalizedTarget(selectedTarget, locale);
 
   const taskLabels: { key: keyof ResearchTaskFlags; label: string; engine: string }[] = [
@@ -193,7 +199,7 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
                 onChange={(e) => onChangeTarget(e.target.value)}
                 className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600"
               >
-                {localizedTargets.map((item) => (
+                {allDropdownTargets.map((item) => (
                   <option key={item.targetId} value={item.targetId}>
                     {item.symbol} — {item.diseaseArea}
                   </option>
@@ -313,10 +319,15 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
               </button>
             </form>
 
-            <div className="pt-1">
+            <div className="pt-1 space-y-2.5">
               <BatchImportPanel
                 existingCandidates={candidates}
                 onImportCandidates={onBatchImportCandidates}
+              />
+              <LiveBiomedLookup
+                onAddCandidate={onAddCandidate}
+                onInspectMolecule={onInspectMolecule}
+                onLoadLiveTarget={onLoadLiveTarget}
               />
             </div>
           </div>

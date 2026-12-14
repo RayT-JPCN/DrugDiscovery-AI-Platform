@@ -1,8 +1,28 @@
 import React, { useMemo, useState } from 'react';
 import { Download } from 'lucide-react';
 import { AdmetRadarChart, EsolSolubilityChart } from './ScientificCharts';
+import { ParetoFrontCard, TanimotoSarCard } from './AnalyticsVisualizations';
+import { SelectivityMatrixCard } from './SelectivityMatrixCard';
+import { InferenceDiagnosticsCard } from './InferenceDiagnosticsCard';
+import { ActiveLearningCard } from './ActiveLearningCard';
+import { PkPdSimulatorCard } from './PkPdSimulatorCard';
+import { WetLabCalibrationCard } from './WetLabCalibrationCard';
+import { MpoOptimizerCard } from './MpoOptimizerCard';
+import { MmpActivityCliffCard } from './MmpActivityCliffCard';
+import { SafetyPharmacologyCard } from './SafetyPharmacologyCard';
+import { HumanDoseCard } from './HumanDoseCard';
+import { PkaLogDAllometryCard } from './PkaLogDAllometryCard';
+import { OffTargetSynthesisCard } from './OffTargetSynthesisCard';
+import { ModalityLabCard } from './ModalityLabCard';
+import { ComboAndBenchmarkCard } from './ComboAndBenchmarkCard';
+import { ResistanceAndParalogLabCard } from './ResistanceAndParalogLabCard';
+import { BcsFormulationCard } from './BcsFormulationCard';
+import { ChemblBioactivityCard } from './ChemblBioactivityCard';
+import { TppComplianceCard } from './TppComplianceCard';
 import { Molecule2DViewer } from './Molecule2DViewer';
 import { useI18n } from '../i18n/I18nContext';
+import { V111_COPY } from '../i18n/v111Translations';
+import { V112_COPY } from '../i18n/v112Translations';
 import { getLocalizedBenchmarks, localizeCandidateName } from '../i18n/localizedDatasets';
 import {
   translateApplicabilityDomain,
@@ -13,24 +33,42 @@ import {
   translateToxAlertReason,
   translateToxEndpointLabel,
 } from '../i18n/translations';
-import type { ResearchProjectRun } from '../scientific/types';
+import { buildCandidateMatrixCsv } from '../scientific/clinicalDoseAndSketcher';
+import type { WetLabMeasurement } from '../scientific/dmtaEngine';
+import type { MpoConfig } from '../scientific/medicinalChemistry';
+import type { ProteinTarget, ResearchProjectRun } from '../scientific/types';
 
 interface PredictionDashboardProps {
   currentRun: ResearchProjectRun;
+  availableTargets: ProteinTarget[];
+  mpoConfig: MpoConfig;
+  onChangeMpo: (next: MpoConfig) => void;
+  wetLabMeasurements: WetLabMeasurement[];
+  onUpdateWetLabMeasurements: (next: WetLabMeasurement[]) => void;
   onInspectMolecule: (smiles: string, name: string) => void;
+  onAddCandidate?: (name: string, smiles: string) => string | null;
 }
 
 type SortKey = 'rank' | 'mw' | 'logS' | 'tox' | 'qed';
+type PredictionSectionGroup = 'all' | 'core' | 'clinical' | 'sar' | 'wetlab';
 
 export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
   currentRun,
+  availableTargets,
+  mpoConfig,
+  onChangeMpo,
+  wetLabMeasurements,
+  onUpdateWetLabMeasurements,
   onInspectMolecule,
+  onAddCandidate,
 }) => {
   const { locale, t } = useI18n();
+  const v112Tabs = V112_COPY[locale].predTabs;
   const [selectedMolId, setSelectedMolId] = useState<string>(
     currentRun.evaluations[0]?.moleculeId ?? ''
   );
   const [sortBy, setSortBy] = useState<SortKey>('rank');
+  const [sectionGroup, setSectionGroup] = useState<PredictionSectionGroup>('all');
 
   const benchmarks = useMemo(() => getLocalizedBenchmarks(locale), [locale]);
 
@@ -55,53 +93,20 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
   }, [currentRun.evaluations, sortBy]);
 
   const handleExportCsv = () => {
-    const header = [
-      'Rank',
-      'MoleculeID',
-      'Name',
-      'SMILES',
-      'MW_Da',
-      'cLogP',
-      'TPSA',
-      'LipinskiViolations',
-      'QED',
-      'ESOL_LogS',
-      'ESOL_Uncertainty',
-      'ApplicabilityDomain',
-      'Tox21_Risk',
-      'GI_Absorption',
-      'BBB_Permeant',
-      'CompositeScore',
-      'ModelVersion',
-    ];
-    const rows = currentRun.evaluations.map((e) => {
-      const locName = localizeCandidateName(e.moleculeId, e.name, locale);
-      return [
-        e.rank,
-        e.moleculeId,
-        `"${locName.replace(/"/g, '""')}"`,
-        `"${e.smiles}"`,
-        e.descriptors.molecularWeight,
-        e.descriptors.logP,
-        e.descriptors.tpsa,
-        e.descriptors.lipinski.violations,
-        e.descriptors.qedEstimate,
-        e.esol.logS,
-        e.esol.uncertainty,
-        `"${translateApplicabilityDomain(e.esol.applicabilityDomain, locale)}"`,
-        e.tox21.overallRiskScore,
-        `"${translateGiAbsorption(e.admet.giAbsorption, locale)}"`,
-        e.admet.bbbPermeant ? 'Yes' : 'No',
-        e.compositeScore,
-        `${e.esol.modelVersion}/${e.tox21.modelVersion}`,
-      ];
-    });
-    const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const localizedEvaluations = currentRun.evaluations.map((e) => ({
+      ...e,
+      name: localizeCandidateName(e.moleculeId, e.name, locale),
+    }));
+    const csv = buildCandidateMatrixCsv(
+      localizedEvaluations,
+      currentRun.target,
+      wetLabMeasurements
+    );
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${currentRun.researchId}_${currentRun.target.symbol}_predictions.csv`;
+    a.download = `${currentRun.researchId}_${currentRun.target.symbol}_full_matrix.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -135,15 +140,54 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
 
         <button
           type="button"
+          data-testid="export-matrix-csv-btn"
           onClick={handleExportCsv}
           className="px-4 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md inline-flex items-center gap-1.5 cursor-pointer self-start lg:self-auto whitespace-nowrap"
         >
           <Download className="w-3.5 h-3.5" />
-          <span>{t.predictions.exportCsvBtn}</span>
+          <span>{V111_COPY[locale].chembl.exportFullMatrixBtn}</span>
         </button>
       </div>
 
+      {/* Grouped Domain Sub-Tab Switcher for Fast Navigation */}
+      <div
+        data-testid="prediction-subtabs"
+        role="tablist"
+        aria-label={t.predictions.title}
+        className="flex flex-wrap items-center gap-1.5 bg-white border border-slate-200 rounded-lg p-1.5"
+      >
+        {(
+          [
+            ['all', v112Tabs.groupAll],
+            ['core', v112Tabs.groupCore],
+            ['clinical', v112Tabs.groupClinical],
+            ['sar', v112Tabs.groupSar],
+            ['wetlab', v112Tabs.groupWetLab],
+          ] as [PredictionSectionGroup, string][]
+        ).map(([key, label]) => {
+          const active = sectionGroup === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-testid={`pred-subtab-${key}`}
+              onClick={() => setSectionGroup(key)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                active
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Model Registry Provenance Strip */}
+      {(sectionGroup === 'all' || sectionGroup === 'core') && (
       <section aria-label={t.predictions.registryAria} className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {benchmarks.map((m) => (
           <div
@@ -173,8 +217,15 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
           </div>
         ))}
       </section>
+      )}
+
+      {/* Indication-Driven MPO Multi-Parameter Weight Optimizer */}
+      {(sectionGroup === 'all' || sectionGroup === 'core') && (
+        <MpoOptimizerCard mpoConfig={mpoConfig} onChangeMpo={onChangeMpo} />
+      )}
 
       {/* Main Split: ESOL Uncertainty Scale + Active Molecule ADMET Radar & Tox21 Matrix */}
+      {(sectionGroup === 'all' || sectionGroup === 'core') && (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: ESOL Solubility Scale (5 cols) */}
         <section
@@ -332,6 +383,182 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
           </div>
         </section>
       </div>
+      )}
+
+      {/* Calibrated Confidence, XAI Score Attribution & Counterfactual Sensitivity */}
+      {(sectionGroup === 'all' || sectionGroup === 'core') && (
+        <InferenceDiagnosticsCard
+          evaluation={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
+      {/* Preclinical Oral PK/PD Plasma Curve & 24h Target Occupancy Simulator */}
+      {(sectionGroup === 'all' || sectionGroup === 'clinical') && (
+        <PkPdSimulatorCard
+          evaluation={activeEval}
+          target={currentRun.target}
+          wetLabMeasurement={
+            wetLabMeasurements.find((m) => m.moleculeId === activeEval.moleculeId) ?? null
+          }
+        />
+      )}
+
+      {/* Preclinical Cardiac Safety (hERG), CYP DDI Inhibition & P-gp Efflux */}
+      {(sectionGroup === 'all' || sectionGroup === 'core' || sectionGroup === 'clinical') && (
+        <SafetyPharmacologyCard
+          evaluation={activeEval}
+          target={currentRun.target}
+          wetLabOverride={
+            wetLabMeasurements.find((m) => m.moleculeId === activeEval.moleculeId) ?? null
+          }
+        />
+      )}
+
+      {/* FIH Human Dose Prediction & Therapeutic Index (TI) Translation */}
+      {(sectionGroup === 'all' || sectionGroup === 'clinical') && (
+        <HumanDoseCard
+          evaluations={currentRun.evaluations}
+          target={currentRun.target}
+          wetLabMeasurements={wetLabMeasurements}
+          selectedMoleculeId={activeEval.moleculeId}
+          onSelectMolecule={setSelectedMolId}
+        />
+      )}
+
+      {/* Physiological pH 7.4 Ionization (pKa / LogD7.4) & Cross-Species Allometric PK */}
+      {(sectionGroup === 'all' || sectionGroup === 'clinical') && (
+        <PkaLogDAllometryCard
+          evaluation={activeEval}
+          target={currentRun.target}
+          wetLab={
+            wetLabMeasurements.find((m) => m.moleculeId === activeEval.moleculeId) ?? null
+          }
+        />
+      )}
+
+      {/* Multi-Objective Pareto Front & Morgan Tanimoto SAR Matrix */}
+      {(sectionGroup === 'all' || sectionGroup === 'sar') && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+          <div className="xl:col-span-6">
+            <ParetoFrontCard
+              evaluations={currentRun.evaluations}
+              selectedId={activeEval.moleculeId}
+              onSelect={setSelectedMolId}
+            />
+          </div>
+          <div className="xl:col-span-6">
+            <TanimotoSarCard
+              evaluations={currentRun.evaluations}
+              onSelectMolecule={setSelectedMolId}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Matched Molecular Pairs (MMP) & Activity Cliff (SALI) Analyzer */}
+      {(sectionGroup === 'all' || sectionGroup === 'sar') && (
+        <MmpActivityCliffCard
+          evaluations={currentRun.evaluations}
+          target={currentRun.target}
+          onSelectMolecule={setSelectedMolId}
+        />
+      )}
+
+      {/* Bayesian Active Learning & Expected Information Gain (EI / UCB) */}
+      {(sectionGroup === 'all' || sectionGroup === 'sar' || sectionGroup === 'wetlab') && (
+        <ActiveLearningCard
+          evaluations={currentRun.evaluations}
+          target={currentRun.target}
+          selectedMoleculeId={activeEval.moleculeId}
+          onSelectMolecule={setSelectedMolId}
+        />
+      )}
+
+      {/* DMTA Wet-Lab Assay Feedback & Online Bayesian Calibration */}
+      {(sectionGroup === 'all' || sectionGroup === 'wetlab') && (
+        <WetLabCalibrationCard
+          evaluations={currentRun.evaluations}
+          target={currentRun.target}
+          selectedMoleculeId={activeEval.moleculeId}
+          onSelectMolecule={setSelectedMolId}
+          measurements={wetLabMeasurements}
+          onUpdateMeasurements={onUpdateWetLabMeasurements}
+        />
+      )}
+
+      {/* Live EBI ChEMBL Experimental Bioactivity (IC50/Ki) Lookup */}
+      {(sectionGroup === 'all' || sectionGroup === 'wetlab') && (
+        <ChemblBioactivityCard
+          target={currentRun.target}
+          activeMoleculeId={activeEval.moleculeId}
+          activeMoleculeName={activeLocName}
+          wetLabMeasurements={wetLabMeasurements}
+          onUpdateWetLabMeasurements={onUpdateWetLabMeasurements}
+          onInspectMolecule={onInspectMolecule}
+          onAddCandidate={onAddCandidate}
+        />
+      )}
+
+      {/* Multi-Target Cross-Selectivity Matrix */}
+      {(sectionGroup === 'all' || sectionGroup === 'sar') && (
+        <SelectivityMatrixCard
+          evaluations={currentRun.evaluations}
+          primaryTarget={currentRun.target}
+          availableTargets={availableTargets}
+          selectedMoleculeId={activeEval.moleculeId}
+          onSelectMolecule={setSelectedMolId}
+        />
+      )}
+
+      {/* Target Product Profile (TPP) Go/No-Go Compliance Matrix & Veto Attribution */}
+      {(sectionGroup === 'all' || sectionGroup === 'wetlab') && (
+        <TppComplianceCard
+          evaluations={currentRun.evaluations}
+          target={currentRun.target}
+          mpoConfig={mpoConfig}
+          wetLabMeasurements={wetLabMeasurements}
+          selectedMoleculeId={activeEval.moleculeId}
+          onSelectMolecule={setSelectedMolId}
+        />
+      )}
+
+      {/* Virtual Off-Target SafetyScreen-8 & Retrosynthetic Feasibility */}
+      {(sectionGroup === 'all' || sectionGroup === 'core') && (
+        <OffTargetSynthesisCard
+          evaluation={activeEval}
+          moleculeDisplayName={activeLocName}
+        />
+      )}
+
+      {/* v1.14.0: Next-Gen Modality Dry-Lab (PROTAC Degrader & ADC Payload-Linker) */}
+      {(sectionGroup === 'all' || sectionGroup === 'core') && (
+        <ModalityLabCard evaluations={currentRun.evaluations} />
+      )}
+
+      {/* v1.15.0: Clinical Resistance Mutation & Paralog Isoform Selectivity Lab */}
+      {(sectionGroup === 'all' || sectionGroup === 'clinical') && (
+        <ResistanceAndParalogLabCard
+          candidate={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
+      {/* v1.15.0: BCS Biopharmaceutics & CMC Formulation Strategy Advisor */}
+      {(sectionGroup === 'all' || sectionGroup === 'clinical') && (
+        <BcsFormulationCard
+          candidate={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
+      {/* v1.14.0: Combination Therapy Synergy/DDI & Batch Wet-Lab CSV Parity Benchmark */}
+      {(sectionGroup === 'all' || sectionGroup === 'wetlab') && (
+        <ComboAndBenchmarkCard
+          evaluations={currentRun.evaluations}
+          target={currentRun.target}
+        />
+      )}
 
       {/* Full Batch Comparison Matrix */}
       <section

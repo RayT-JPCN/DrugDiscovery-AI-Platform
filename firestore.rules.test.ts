@@ -20,15 +20,18 @@ test('firestore.rules enforces default-deny catch-all and rules_version 2', () =
 test('firestore.rules covers every collection declared in firebase-blueprint.json', () => {
   assert.ok(blueprint.firestore['/researchRuns/{runId}']);
   assert.ok(blueprint.firestore['/researchRuns/{runId}/chatMessages/{messageId}']);
+  assert.ok(blueprint.firestore['/researchRuns/{runId}/assayFeedback/{entryId}']);
   assert.match(rules, /match\s+\/researchRuns\/\{runId\}/);
   assert.match(rules, /match\s+\/chatMessages\/\{messageId\}/);
+  assert.match(rules, /match\s+\/assayFeedback\/\{entryId\}/);
 });
 
 test('Dirty Dozen security invariants are enforced by firestore.rules', () => {
-  // 1 & 2: Authenticated + email_verified gate on writes
+  // 1 & 2: Authenticated + email_verified gate on reads and writes
   assert.match(rules, /request\.auth\.token\.email_verified\s*==\s*true/);
-  // 3 & 4: Ownership enforced on get and list (no blanket reads)
-  assert.match(rules, /allow list:\s*if isSignedIn\(\)\s*&&\s*existing\(\)\.ownerId\s*==\s*request\.auth\.uid/);
+  assert.match(rules, /allow get:\s*if isVerifiedUser\(\)/);
+  // 3 & 4: Ownership + bounded limit enforced on list (no blanket/unbounded reads)
+  assert.match(rules, /allow list:\s*if isVerifiedUser\(\)\s*&&\s*existing\(\)\.ownerId\s*==\s*request\.auth\.uid\s*&&\s*request\.query\.limit\s*!=\s*null\s*&&\s*request\.query\.limit\s*<=\s*30/);
   // 5: Strict keys (hasAll + hasOnly) to defeat Shadow Updates
   assert.match(rules, /data\.keys\(\)\.hasAll\(/);
   assert.match(rules, /data\.keys\(\)\.hasOnly\(/);
@@ -40,14 +43,18 @@ test('Dirty Dozen security invariants are enforced by firestore.rules', () => {
   // 8: Immutable ownerId & createdAt
   assert.match(rules, /incoming\(\)\.ownerId\s*==\s*existing\(\)\.ownerId/);
   assert.match(rules, /incoming\(\)\.createdAt\s*==\s*existing\(\)\.createdAt/);
-  // 9: Terminal state lock on archived runs
+  // 9: Terminal state lock on archived runs and their subcollections
   assert.match(rules, /existing\(\)\.status\s*!=\s*'archived'/);
-  // 10 & 11: Bounded arrays & action-based affectedKeys().hasOnly() with validation helper
-  assert.match(rules, /data\.candidates\.size\(\)\s*<=\s*20/);
+  assert.match(rules, /function isParentRunActiveOwner\(runId\)/);
+  assert.match(rules, /get\(parentRunPath\(runId\)\)\.data\.status\s*==\s*'active'/);
+  // 10 & 11: Bounded arrays, cross-field parity, & action-based affectedKeys().hasOnly()
+  assert.match(rules, /data\.candidates\.size\(\)\s*==\s*data\.candidateCount/);
+  assert.match(rules, /data\.evaluationSummaries\.size\(\)\s*==\s*data\.candidates\.size\(\)/);
+  assert.match(rules, /data\.hasAiReport\s*==\s*\('aiReport' in data\)/);
   assert.match(rules, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['aiReport', 'hasAiReport', 'updatedAt'\]\)/);
-  // 12: Master Gate parent check on subcollection chatMessages
-  assert.match(rules, /exists\(\/databases\/\$\(database\)\/documents\/researchRuns\/\$\(runId\)\)/);
-  assert.match(rules, /get\(\/databases\/\$\(database\)\/documents\/researchRuns\/\$\(runId\)\)\.data\.ownerId\s*==\s*request\.auth\.uid/);
+  // 12: Master Gate parent check on subcollections
+  assert.match(rules, /exists\(parentRunPath\(runId\)\)/);
+  assert.match(rules, /get\(parentRunPath\(runId\)\)\.data\.ownerId\s*==\s*request\.auth\.uid/);
 });
 
 test('blueprint maxLength constraints match firestore.rules validation bounds', () => {
@@ -56,4 +63,74 @@ test('blueprint maxLength constraints match firestore.rules validation bounds', 
   assert.match(rules, /isValidString\(data\.researchGoal,\s*1,\s*600\)/);
   assert.equal(blueprint.entities.AgentChatMessage.properties.content.maxLength, 6000);
   assert.match(rules, /isValidString\(data\.content,\s*1,\s*6000\)/);
+  assert.equal(blueprint.entities.AssayFeedback.properties.moleculeId.maxLength, 40);
+  assert.match(rules, /isValidId\(data\.moleculeId\)\s*&&\s*data\.moleculeId\.size\(\)\s*<=\s*40/);
 });
+
+test('nested element blueprints and bounded string checks block value poisoning', () => {
+  assert.match(rules, /function isValidCandidateItem\(item\)/);
+  assert.match(rules, /function isValidEvaluationSummary\(item\)/);
+  assert.match(rules, /function isValidCandidateRationale\(item\)/);
+  assert.match(rules, /function isValidReasoningStep\(step\)/);
+  assert.match(rules, /function isValidRedTeamCritique\(critique\)/);
+  assert.match(rules, /critique\.decisionGate in \['GO', 'CONDITIONAL_GO', 'NO_GO'\]/);
+  assert.match(rules, /report\.reasoningMode in \['standard', 'deep'\]/);
+  assert.match(rules, /report\.reasoningTrace\.size\(\)\s*<=\s*6/);
+  assert.match(rules, /isValidString\(critique\.criticalAssayGate,\s*1,\s*500\)/);
+  // No unbounded `is string` checks on list first elements
+  assert.doesNotMatch(rules, /\[0\]\s+is\s+string/);
+});
+
+test('v1.8.0+ assayFeedback subcollection enforces non-empty measurement and physiological bounds', () => {
+  assert.ok(blueprint.entities.AssayFeedback);
+  assert.match(rules, /function isValidAssayFeedback\(data,\s*parentRunId\)/);
+  assert.match(rules, /\('measuredKiNm' in data \|\| 'measuredLogS' in data \|\| 'measuredToxPct' in data\)/);
+  assert.match(rules, /data\.measuredKiNm\s*>=\s*0\.01\s*&&\s*data\.measuredKiNm\s*<=\s*1000000/);
+  assert.match(rules, /data\.measuredLogS\s*>=\s*-15\s*&&\s*data\.measuredLogS\s*<=\s*5/);
+  assert.match(rules, /data\.measuredToxPct\s*>=\s*0\s*&&\s*data\.measuredToxPct\s*<=\s*100/);
+});
+
+test('v1.10.0 users, accessLogs, and admins collections enforce PII isolation, verified admin RBAC, and append-only logging', () => {
+  assert.ok(blueprint.entities.UserProfile);
+  assert.ok(blueprint.entities.AccessLog);
+  assert.ok(blueprint.entities.AdminRole);
+  assert.ok(blueprint.firestore['/users/{userId}']);
+  assert.ok(blueprint.firestore['/accessLogs/{logId}']);
+  assert.ok(blueprint.firestore['/admins/{adminUid}']);
+
+  // Verified admin check (blocks email spoofing without email_verified)
+  assert.match(rules, /function isAdmin\(\)\s*\{\s*return isVerifiedUser\(\)/);
+  assert.match(rules, /match\s+\/admins\/\{adminUid\}/);
+  assert.match(rules, /allow list, write: if false;/);
+
+  // UserProfile PII isolation & anti-privilege-escalation
+  assert.match(rules, /match\s+\/users\/\{userId\}/);
+  assert.match(rules, /function isValidUserProfile\(data,\s*userId\)/);
+  assert.match(rules, /incoming\(\)\.role\s*==\s*'researcher'/);
+  assert.match(rules, /incoming\(\)\.role\s*==\s*existing\(\)\.role/);
+  assert.match(rules, /incoming\(\)\.loginCount\s*==\s*existing\(\)\.loginCount\s*\+\s*1/);
+  assert.match(rules, /allow list:\s*if isAdmin\(\)\s*&&\s*request\.query\.limit\s*!=\s*null\s*&&\s*request\.query\.limit\s*<=\s*50/);
+
+  // AccessLog append-only audit trail & strict owner-or-admin reads
+  assert.match(rules, /match\s+\/accessLogs\/\{logId\}/);
+  assert.match(rules, /function isValidAccessLog\(data\)/);
+  assert.match(rules, /data\.userEmail\s*==\s*request\.auth\.token\.email/);
+  assert.match(rules, /data\.eventType in \['page_visit', 'login', 'logout', 'tab_switch'\]/);
+  assert.match(rules, /allow list:\s*if isVerifiedUser\(\)\s*&&\s*\(existing\(\)\.uid\s*==\s*request\.auth\.uid\s*\|\|\s*isAdmin\(\)\)\s*&&\s*request\.query\.limit\s*!=\s*null\s*&&\s*request\.query\.limit\s*<=\s*100/);
+});
+
+test('v1.15.0 programCandidates collection enforces Eight Pillars, blueprint maxLength, and action-based stage/decision updates', () => {
+  assert.ok(blueprint.entities.ProgramCandidate);
+  assert.ok(blueprint.firestore['/programCandidates/{itemId}']);
+  assert.equal(blueprint.entities.ProgramCandidate.properties.programName.maxLength, 100);
+  assert.equal(blueprint.entities.ProgramCandidate.properties.reviewNote.maxLength, 600);
+  assert.match(rules, /function isValidProgramCandidate\(data\)/);
+  assert.match(rules, /match\s+\/programCandidates\/\{itemId\}/);
+  assert.match(rules, /isValidString\(data\.programName,\s*1,\s*100\)/);
+  assert.match(rules, /isValidString\(data\.reviewNote,\s*0,\s*600\)/);
+  assert.match(rules, /data\.stage in \['HIT', 'LEAD', 'PCC', 'PRE_IND'\]/);
+  assert.match(rules, /data\.decision in \['PENDING', 'GO', 'HOLD', 'KILL'\]/);
+  assert.match(rules, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['stage', 'decision', 'reviewNote', 'programName', 'updatedAt'\]\)/);
+  assert.match(rules, /allow list:\s*if isVerifiedUser\(\)\s*&&\s*\(existing\(\)\.ownerId\s*==\s*request\.auth\.uid\s*\|\|\s*isAdmin\(\)\)\s*&&\s*request\.query\.limit\s*!=\s*null\s*&&\s*request\.query\.limit\s*<=\s*50/);
+});
+

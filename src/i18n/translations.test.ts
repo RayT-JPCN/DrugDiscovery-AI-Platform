@@ -44,9 +44,13 @@ test('all three locale dictionaries have identical complete keys', () => {
 
 test('localized datasets preserve full counts across zh, ja, en', () => {
   for (const loc of LOCALE_ORDER as Locale[]) {
-    assert.equal(getLocalizedTargets(loc).length, 4);
-    assert.equal(getLocalizedPresets(loc).length, 8);
-    assert.equal(getLocalizedRagCorpus(loc).length, 8);
+    const targets = getLocalizedTargets(loc);
+    assert.equal(targets.length, 7);
+    assert.ok(targets.some((t) => t.targetId === 'TARGET-GCK'));
+    assert.ok(targets.some((t) => t.targetId === 'TARGET-PPARG'));
+    assert.ok(targets.some((t) => t.targetId === 'TARGET-GLP1R'));
+    assert.equal(getLocalizedPresets(loc).length, 10);
+    assert.equal(getLocalizedRagCorpus(loc).length, 12);
     assert.equal(getLocalizedBenchmarks(loc).length, 3);
     assert.equal(getLocalizedGcpLayers(loc).length, 5);
     assert.equal(getLocalizedRoadmap(loc).length, 8);

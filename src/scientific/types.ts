@@ -1,11 +1,14 @@
 export type NavigationTab =
   | 'workspace'
+  | 'discovery'
   | 'explorer'
   | 'predictions'
   | 'docking'
   | 'report'
   | 'history'
-  | 'platform';
+  | 'platform'
+  | 'product'
+  | 'auth';
 
 export interface MolecularAtom {
   id: number;
@@ -151,7 +154,7 @@ export interface ProteinTarget {
   diseaseArea: string;
   uniprotId: string;
   pdbId: string;
-  structureSource: 'RCSB PDB (X-Ray)' | 'AlphaFold DB v4';
+  structureSource: 'RCSB PDB (X-Ray)' | 'RCSB PDB (Cryo-EM)' | 'AlphaFold DB v4';
   resolutionAngstrom: number | null;
   pLddtScore: number;
   sequenceLength: number;
@@ -214,11 +217,28 @@ export interface CandidateInputItem {
   smiles: string;
 }
 
+export interface ReasoningTraceStep {
+  stage: string;
+  evidence: string;
+  conclusion: string;
+  confidencePct: number;
+}
+
+export interface RedTeamCritique {
+  decisionGate: 'GO' | 'CONDITIONAL_GO' | 'NO_GO';
+  counterArguments: string[];
+  unresolvedRisks: string[];
+  criticalAssayGate: string;
+}
+
 export interface GeminiResearchReport {
   generatedByModel: string;
   generatedAt: string;
+  reasoningMode?: 'standard' | 'deep';
   executiveSummary: string;
   keyFindings: string[];
+  reasoningTrace?: ReasoningTraceStep[];
+  redTeamCritique?: RedTeamCritique;
   candidateRationales: {
     moleculeName: string;
     assessment: string;

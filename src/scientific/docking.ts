@@ -119,6 +119,42 @@ const TARGET_POCKET_TEMPLATES: Record<string, TargetPocketTemplate> = {
       { id: 'RES-5', label: 'Met165', role: 'hydrophobic', pos: [0.2, -2.5, -1.3], interactionType: 'Hydrophobic' },
     ],
   },
+  'TARGET-GCK': {
+    pocketVolumeA3: 472,
+    baseAffinityBonus: -0.72,
+    residues: [
+      { id: 'RES-1', label: 'Arg63', role: 'hinge', pos: [-3.35, 1.3, 0.75], interactionType: 'H-Bond' },
+      { id: 'RES-2', label: 'Tyr214', role: 'polar', pos: [1.75, 2.45, 1.25], interactionType: 'Pi-Stacking' },
+      { id: 'RES-3', label: 'Tyr215', role: 'hydrophobic', pos: [3.2, 1.0, -1.55], interactionType: 'Pi-Stacking' },
+      { id: 'RES-4', label: 'Val455', role: 'hydrophobic', pos: [0.35, -2.6, -1.35], interactionType: 'Hydrophobic' },
+      { id: 'RES-5', label: 'Met210', role: 'hydrophobic', pos: [3.1, -1.35, 1.2], interactionType: 'Hydrophobic' },
+      { id: 'RES-6', label: 'Pro66', role: 'polar', pos: [-1.15, 2.7, -1.55], interactionType: 'H-Bond' },
+    ],
+  },
+  'TARGET-PPARG': {
+    pocketVolumeA3: 564,
+    baseAffinityBonus: -0.68,
+    residues: [
+      { id: 'RES-1', label: 'His323', role: 'hinge', pos: [-3.3, 1.35, 0.8], interactionType: 'H-Bond' },
+      { id: 'RES-2', label: 'His449', role: 'polar', pos: [-1.05, 2.7, -1.45], interactionType: 'H-Bond' },
+      { id: 'RES-3', label: 'Tyr473', role: 'catalytic', pos: [1.65, 2.5, 1.35], interactionType: 'H-Bond' },
+      { id: 'RES-4', label: 'Ser289', role: 'polar', pos: [3.15, -1.2, 1.25], interactionType: 'H-Bond' },
+      { id: 'RES-5', label: 'Cys285', role: 'hydrophobic', pos: [0.4, -2.6, -1.35], interactionType: 'Hydrophobic' },
+      { id: 'RES-6', label: 'Phe363', role: 'hydrophobic', pos: [3.25, 1.15, -1.6], interactionType: 'Pi-Stacking' },
+    ],
+  },
+  'TARGET-GLP1R': {
+    pocketVolumeA3: 538,
+    baseAffinityBonus: -0.64,
+    residues: [
+      { id: 'RES-1', label: 'Trp33', role: 'hinge', pos: [-3.25, 1.4, 0.85], interactionType: 'Pi-Stacking' },
+      { id: 'RES-2', label: 'Arg380', role: 'polar', pos: [1.6, 2.55, 1.4], interactionType: 'H-Bond' },
+      { id: 'RES-3', label: 'Lys197', role: 'polar', pos: [-1.1, 2.65, -1.5], interactionType: 'H-Bond' },
+      { id: 'RES-4', label: 'Tyr205', role: 'catalytic', pos: [3.2, 1.05, -1.55], interactionType: 'H-Bond' },
+      { id: 'RES-5', label: 'Leu141', role: 'hydrophobic', pos: [0.3, -2.55, -1.3], interactionType: 'Hydrophobic' },
+      { id: 'RES-6', label: 'Phe230', role: 'hydrophobic', pos: [3.1, -1.25, 1.2], interactionType: 'Pi-Stacking' },
+    ],
+  },
 };
 
 function clamp(v: number, lo: number, hi: number): number {

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import type { MolecularAtom, MolecularGraph } from '../scientific/types';
+import type { AtomRiskCategory } from '../scientific/clinicalDoseAndSketcher';
 import { useI18n } from '../i18n/I18nContext';
 
 interface Molecule2DViewerProps {
@@ -9,7 +10,15 @@ interface Molecule2DViewerProps {
   formula?: string;
   heightClass?: string;
   compact?: boolean;
+  atomHighlights?: Record<number, AtomRiskCategory[]>;
+  activeRiskLayers?: Record<AtomRiskCategory, boolean>;
 }
+
+const RISK_HALO_STYLE: Record<AtomRiskCategory, { fill: string; stroke: string; label: string }> = {
+  pains: { fill: 'rgba(244, 63, 94, 0.24)', stroke: '#E11D48', label: 'PAINS' },
+  cyp: { fill: 'rgba(245, 158, 11, 0.24)', stroke: '#D97706', label: 'CYP' },
+  herg: { fill: 'rgba(139, 92, 246, 0.22)', stroke: '#7C3AED', label: 'hERG' },
+};
 
 const ELEMENT_COLOR: Record<string, string> = {
   C: '#0F172A',
@@ -29,6 +38,8 @@ export const Molecule2DViewer: React.FC<Molecule2DViewerProps> = ({
   formula,
   heightClass = 'h-[340px]',
   compact = false,
+  atomHighlights,
+  activeRiskLayers,
 }) => {
   const { t } = useI18n();
   const [zoom, setZoom] = useState(1);
@@ -204,6 +215,11 @@ export const Molecule2DViewer: React.FC<Molecule2DViewerProps> = ({
                 ? `${atom.element}H${atom.implicitH > 1 ? atom.implicitH : ''}`
                 : atom.element;
 
+            const rawRisks = atomHighlights?.[atom.id] ?? [];
+            const visibleRisks = activeRiskLayers
+              ? rawRisks.filter((r) => activeRiskLayers[r])
+              : rawRisks;
+
             return (
               <g
                 key={atom.id}
@@ -212,6 +228,20 @@ export const Molecule2DViewer: React.FC<Molecule2DViewerProps> = ({
                 onMouseLeave={() => setHoveredAtom(null)}
                 className="cursor-pointer"
               >
+                {visibleRisks.map((riskCat, idx) => {
+                  const st = RISK_HALO_STYLE[riskCat];
+                  return (
+                    <circle
+                      key={riskCat}
+                      data-testid={`atom-risk-halo-${riskCat}`}
+                      r={compact ? 11 + idx * 3 : 14 + idx * 3.5}
+                      fill={st.fill}
+                      stroke={st.stroke}
+                      strokeWidth="1.4"
+                      strokeDasharray={idx > 0 ? '3 2' : undefined}
+                    />
+                  );
+                })}
                 {isHovered && (
                   <circle
                     r="13"
@@ -314,6 +344,11 @@ export const Molecule2DViewer: React.FC<Molecule2DViewerProps> = ({
                   ? t.viewer.aliphaticRingLabel
                   : t.viewer.chainLabel}{' '}
               · ({hoveredAtom.x}, {hoveredAtom.y})
+              {(atomHighlights?.[hoveredAtom.id] ?? []).length > 0 && (
+                <span className="ml-1.5 font-semibold text-rose-700">
+                  [{atomHighlights![hoveredAtom.id].map((r) => RISK_HALO_STYLE[r].label).join('+')}]
+                </span>
+              )}
             </span>
           ) : (
             <span>{t.viewer.hoverPrompt}</span>

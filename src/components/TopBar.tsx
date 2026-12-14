@@ -1,15 +1,20 @@
 import React from 'react';
-import { Cloud, Globe } from 'lucide-react';
+import { Globe, LogIn, Search, ShieldCheck } from 'lucide-react';
 import type { NavigationTab } from '../scientific/types';
 import { BrandLogo } from './BrandLogo';
 import { useI18n } from '../i18n/I18nContext';
 import { ADVANCED_TRANSLATIONS } from '../i18n/advancedTranslations';
+import { V110_COPY } from '../i18n/v110Translations';
+import { V112_COPY } from '../i18n/v112Translations';
+import { V113_COPY } from '../i18n/v113Translations';
+import { PRODUCT_NAV_LABEL } from '../data/versionNotes';
 import type { User } from '../firebase';
 
 interface TopBarProps {
   activeTab: NavigationTab;
   onSelectTab: (tab: NavigationTab) => void;
   onQuickRun: () => void;
+  onOpenCommandPalette: () => void;
   isRunning: boolean;
   user: User | null;
   onSignInGoogle: () => Promise<void>;
@@ -20,6 +25,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
   onSelectTab,
   onQuickRun,
+  onOpenCommandPalette,
   isRunning,
   user,
   onSignInGoogle,
@@ -27,9 +33,13 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const { locale, t, meta, nextMeta, cycleLocale } = useI18n();
   const adv = ADVANCED_TRANSLATIONS[locale];
+  const v110 = V110_COPY[locale];
+  const v112 = V112_COPY[locale];
+  const v113 = V113_COPY[locale];
 
   const navItems: { id: NavigationTab; label: string }[] = [
     { id: 'workspace', label: t.nav.workspace },
+    { id: 'discovery', label: v113.navLabel },
     { id: 'explorer', label: t.nav.explorer },
     { id: 'predictions', label: t.nav.predictions },
     { id: 'docking', label: adv.nav.docking },
@@ -39,11 +49,12 @@ export const TopBar: React.FC<TopBarProps> = ({
       label: savedRunCount > 0 ? `${adv.nav.history} (${savedRunCount})` : adv.nav.history,
     },
     { id: 'platform', label: t.nav.platform },
+    { id: 'product', label: PRODUCT_NAV_LABEL[locale] },
   ];
 
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-slate-200">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-3 xl:gap-6">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-2.5 xl:gap-4">
         {/* Zone 1: Single-line Brand Logo + Wordmark */}
         <button
           type="button"
@@ -57,7 +68,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         {/* Zone 2: Concise single-line navigation links */}
         <nav
           aria-label={t.nav.mainNavLabel}
-          className="hidden lg:flex items-center gap-3.5 xl:gap-5 h-full"
+          className="hidden lg:flex items-center gap-3 xl:gap-4 h-full"
         >
           {navItems.map((item) => {
             const isActive = activeTab === item.id;
@@ -86,27 +97,51 @@ export const TopBar: React.FC<TopBarProps> = ({
           })}
         </nav>
 
-        {/* Zone 3: Cloud Sync + Language Switch + Primary Action */}
+        {/* Zone 3: Quick Jump + Login / Access Audit + Language Switch + Primary Action */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            data-testid="command-palette-trigger"
+            onClick={onOpenCommandPalette}
+            title={`${v112.commandPalette.triggerHint} (Ctrl+K)`}
+            aria-label={v112.commandPalette.triggerHint}
+            className="inline-flex h-8 px-2 items-center gap-1.5 text-xs font-medium text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          >
+            <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <span className="hidden xl:inline font-mono text-[10px] text-slate-500">⌘K</span>
+          </button>
+
           {user ? (
             <button
               type="button"
-              onClick={() => onSelectTab('history')}
-              title={adv.auth.cloudConnected}
-              className="hidden sm:inline-flex h-8 px-2.5 items-center gap-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+              data-testid="nav-auth-btn"
+              onClick={() => onSelectTab('auth')}
+              title={v110.nav.accountCenter}
+              className={`inline-flex h-8 px-2.5 items-center gap-1.5 text-xs font-medium rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                activeTab === 'auth'
+                  ? 'text-emerald-900 bg-emerald-100 border-emerald-400'
+                  : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
+              }`}
             >
-              <Cloud className="w-3.5 h-3.5 shrink-0" />
-              <span className="max-w-[90px] truncate">{user.displayName || 'Synced'}</span>
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="max-w-[96px] truncate">
+                {user.displayName || v110.nav.accountCenter}
+              </span>
             </button>
           ) : (
             <button
               type="button"
-              onClick={onSignInGoogle}
-              title={adv.auth.signInGoogle}
-              className="hidden xl:inline-flex h-8 px-2.5 items-center gap-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+              data-testid="nav-auth-btn"
+              onClick={() => onSelectTab('auth')}
+              title={v110.nav.loginAndLogs}
+              className={`inline-flex h-8 px-2.5 items-center gap-1.5 text-xs font-medium rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                activeTab === 'auth'
+                  ? 'text-blue-800 bg-blue-50 border-blue-400'
+                  : 'text-slate-700 bg-white hover:bg-slate-50 border-slate-300'
+              }`}
             >
-              <Cloud className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-              <span>{adv.auth.signInGoogle}</span>
+              <LogIn className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+              <span className="hidden sm:inline">{v110.nav.loginAndLogs}</span>
             </button>
           )}
 

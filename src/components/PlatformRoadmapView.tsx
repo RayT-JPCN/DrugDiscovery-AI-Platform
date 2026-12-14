@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, FileCode2 } from 'lucide-react';
+import { Check, Copy, FileCode2, Tag } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { ADVANCED_TRANSLATIONS } from '../i18n/advancedTranslations';
+import {
+  APP_VERSION,
+  VERSION_SECTION_COPY,
+  VERSION_UP_NOTES,
+} from '../data/versionNotes';
 import {
   getLocalizedGcpLayers,
   getLocalizedRoadmap,
@@ -23,6 +28,7 @@ export const PlatformRoadmapView: React.FC<PlatformRoadmapViewProps> = ({
 }) => {
   const { locale, t } = useI18n();
   const repoT = ADVANCED_TRANSLATIONS[locale].repoFiles;
+  const verCopy = VERSION_SECTION_COPY[locale];
   const gcpLayers = useMemo(() => getLocalizedGcpLayers(locale), [locale]);
   const roadmap = useMemo(() => getLocalizedRoadmap(locale), [locale]);
   const week1Checklist = useMemo(() => getLocalizedWeek1Checklist(locale), [locale]);
@@ -496,12 +502,13 @@ export const PlatformRoadmapView: React.FC<PlatformRoadmapViewProps> = ({
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
           {[
+            { path: 'CHANGELOG.md', desc: `Version Up Notes & Release History (v1.0.0 → ${APP_VERSION})` },
             { path: 'README.md', desc: 'GitHub Architecture, Quick Start & GCP Deployment Guide' },
             { path: 'Dockerfile & .dockerignore', desc: 'Multi-stage Node 22 Cloud Run production container' },
             { path: 'deploy/cloudrun-deploy.sh', desc: 'Automated Cloud Build + Artifact Registry + Cloud Run deploy' },
             { path: 'deploy/bigquery_schema.sql', desc: 'BigQuery molecular_data analytical warehouse DDL' },
             { path: 'firestore.rules & firebase-blueprint.json', desc: 'Owner-scoped Cloud Firestore security rules & schema' },
-            { path: 'python_ai4s/molecule_api/main.py', desc: 'FastAPI + RDKit descriptor & Morgan ECFP4 service' },
+            { path: 'python_ai4s/molecule_api/main.py', desc: 'FastAPI + RDKit descriptor & Morgan FP service' },
             { path: 'python_ai4s/ml_pipeline/train_esol_tox21.py', desc: 'DeepChem MoleculeNet scaffold-split RF trainer & AD' },
             { path: 'python_ai4s/adk_agents/drug_discovery_agent.py', desc: 'Google ADK Supervisor + Specialist Agents pipeline' },
             { path: 'python_ai4s/tests/test_molecule_api.py', desc: 'Pytest suite for RDKit validation & Tanimoto API' },
@@ -515,6 +522,54 @@ export const PlatformRoadmapView: React.FC<PlatformRoadmapViewProps> = ({
                 <div className="font-mono font-semibold text-slate-900 truncate">{item.path}</div>
                 <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">{item.desc}</p>
               </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* 5. Version Up Notes (Release History) */}
+      <section
+        aria-label={verCopy.title}
+        data-testid="version-up-notes-section"
+        className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-start gap-2.5">
+            <Tag className="w-4 h-4 text-blue-700 mt-0.5 shrink-0" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">{verCopy.title}</h2>
+              <p className="text-xs text-slate-500 mt-0.5">{verCopy.subtitle}</p>
+            </div>
+          </div>
+          <span className="text-xs font-mono font-semibold text-blue-700">
+            {verCopy.currentLabel}: {APP_VERSION}
+          </span>
+        </div>
+
+        <div className="divide-y divide-slate-100">
+          {VERSION_UP_NOTES.map((note, idx) => (
+            <div key={note.version} className="py-4 first:pt-1 last:pb-1 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`font-mono text-sm font-bold ${
+                      idx === 0 ? 'text-blue-700' : 'text-slate-900'
+                    }`}
+                  >
+                    {note.version}
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-600 bg-slate-100 border border-slate-200 rounded px-2 py-0.5">
+                    {note.tag[locale]}
+                  </span>
+                </div>
+                <span className="text-xs font-mono text-slate-400">{note.date}</span>
+              </div>
+              <p className="text-xs font-medium text-slate-800">{note.summary[locale]}</p>
+              <ul className="space-y-1 pl-4 list-disc text-xs text-slate-600 leading-relaxed">
+                {note.highlights[locale].map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
             </div>
           ))}
         </div>
