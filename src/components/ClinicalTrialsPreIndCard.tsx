@@ -18,6 +18,14 @@ import {
   type MultiRoundEvolutionResult,
 } from '../scientific/v114Engine';
 import { evaluateBcsAndFormulation } from '../scientific/v115Engine';
+import { simulatePopPkAndPhase1Escalation } from '../scientific/v116Engine';
+import { simulateIndGlpToxAndGantt } from '../scientific/v117Engine';
+import { evaluateOnTargetSafetyProfile } from '../scientific/v118Engine';
+import {
+  evaluateClinicalDdiProfile,
+  evaluatePhase2AndEnpv,
+  evaluateSaltAndSolidStateCmc,
+} from '../scientific/v119Engine';
 
 interface ClinicalTrialsPreIndCardProps {
   target: ProteinTarget;
@@ -61,6 +69,79 @@ export const ClinicalTrialsPreIndCard: React.FC<ClinicalTrialsPreIndCardProps> =
     };
   }, [dossier, topEvaluation, target]);
 
+  const popPkSummary = useMemo(() => {
+    const evalCandidate = dossier?.lead.evaluation ?? topEvaluation ?? null;
+    if (!evalCandidate) return null;
+    const sim = simulatePopPkAndPhase1Escalation(evalCandidate, target);
+    return {
+      designType: sim.designType,
+      mabelStartDoseMg: sim.mabelStartDoseMg,
+      recommendedRp2dMg: sim.recommendedRp2dMg,
+      estimatedMtdMg: sim.estimatedMtdMg,
+      therapeuticWindowFold: sim.therapeuticWindowFold,
+      cypPmExposureFold: sim.cypPmExposureFold,
+      companionDiagnostic: sim.cdxPlan.companionDiagnostic,
+      pdBiomarker: sim.cdxPlan.pdBiomarker,
+    };
+  }, [dossier, topEvaluation, target]);
+
+  const indGlpSummary = useMemo(() => {
+    const evalCandidate = dossier?.lead.evaluation ?? topEvaluation ?? null;
+    if (!evalCandidate) return null;
+    const glp = simulateIndGlpToxAndGantt(evalCandidate, target);
+    return {
+      rat28dNoaelMgKg: glp.rat28dNoaelMgKg,
+      nonRodentSpecies: glp.nonRodentSpecies,
+      nonRodent28dNoaelMgKg: glp.nonRodent28dNoaelMgKg,
+      hedSafetyMarginFold: glp.hedSafetyMarginFold,
+      readinessVerdict: glp.readinessVerdict,
+      totalTimelineMonths: glp.totalTimelineMonths,
+      totalBudgetUsdK: glp.totalBudgetUsdK,
+    };
+  }, [dossier, topEvaluation, target]);
+
+  const onTargetSafetySummary = useMemo(() => {
+    const profile = evaluateOnTargetSafetyProfile(target);
+    return {
+      gwasEvidenceTier: profile.gwasEvidenceTier,
+      pliScore: profile.pliScore,
+      overallOnTargetRisk: profile.overallOnTargetRisk,
+      summaryLine: profile.preIndSummary,
+    };
+  }, [target]);
+
+  const v119Summaries = useMemo(() => {
+    const evalCandidate = dossier?.lead.evaluation ?? topEvaluation ?? null;
+    if (!evalCandidate) {
+      return { clinicalDdiSummary: null, saltCmcSummary: null, phase2EnpvSummary: null };
+    }
+    const ddi = evaluateClinicalDdiProfile(evalCandidate, target);
+    const cmc = evaluateSaltAndSolidStateCmc(evalCandidate, target);
+    const p2 = evaluatePhase2AndEnpv(evalCandidate, target);
+    return {
+      clinicalDdiSummary: {
+        fdaDdiVerdict: ddi.fdaDdiVerdict,
+        ppiAcidReductionRisk: ddi.ppiAcidReductionRisk,
+        ppiExposureDropPct: ddi.ppiExposureDropPct,
+        cyp3a4R1: ddi.cypTable[0]?.fdaR1Ratio ?? 1.0,
+        topRecommendation: ddi.protocolRecommendations[0] ?? 'Standard DDI phenotyping.',
+      },
+      saltCmcSummary: {
+        topSaltRecommendation: cmc.topSaltRecommendation,
+        foodEffectRatio: cmc.foodEffectRatio,
+        foodEffectLabel: cmc.foodEffectLabel,
+        shelfLifeReadiness: cmc.shelfLifeReadiness,
+      },
+      phase2EnpvSummary: {
+        totalEnrolledN: p2.totalEnrolledN,
+        totalScreenedN: p2.totalScreenedN,
+        cumulativePosPct: p2.cumulativePosPct,
+        baseEnpvUsdM: p2.baseEnpvUsdM,
+        commercialVerdict: p2.commercialVerdict,
+      },
+    };
+  }, [dossier, topEvaluation, target]);
+
   const preIndMarkdown = useMemo(
     () =>
       buildPreIndMarkdownDossier({
@@ -71,8 +152,26 @@ export const ClinicalTrialsPreIndCard: React.FC<ClinicalTrialsPreIndCardProps> =
         trials,
         evolution,
         bcsSummary,
+        popPkSummary,
+        indGlpSummary,
+        onTargetSafetySummary,
+        clinicalDdiSummary: v119Summaries.clinicalDdiSummary,
+        saltCmcSummary: v119Summaries.saltCmcSummary,
+        phase2EnpvSummary: v119Summaries.phase2EnpvSummary,
       }),
-    [target, diseaseQuery, dossier, topEvaluation, trials, evolution, bcsSummary]
+    [
+      target,
+      diseaseQuery,
+      dossier,
+      topEvaluation,
+      trials,
+      evolution,
+      bcsSummary,
+      popPkSummary,
+      indGlpSummary,
+      onTargetSafetySummary,
+      v119Summaries,
+    ]
   );
 
   const handleFetchTrials = async () => {

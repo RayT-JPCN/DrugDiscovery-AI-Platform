@@ -4,6 +4,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { ADVANCED_TRANSLATIONS } from '../i18n/advancedTranslations';
 import { BatchImportPanel } from './BatchImportPanel';
 import { LiveBiomedLookup } from './LiveBiomedLookup';
+import { VhtsFunnelCard } from './VhtsFunnelCard';
 import {
   getLocalizedTarget,
   getLocalizedTargets,
@@ -44,6 +45,13 @@ interface ResearchWorkspaceProps {
   currentRun: ResearchProjectRun;
   onNavigateTab: (tab: NavigationTab) => void;
   onInspectMolecule: (smiles: string, name: string) => void;
+  onPinMolecule?: (item: {
+    name: string;
+    smiles: string;
+    sourceLabel: string;
+    targetSymbol: string;
+  }) => void;
+  pinnedSmilesSet?: Set<string>;
 }
 
 export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
@@ -67,6 +75,8 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
   currentRun,
   onNavigateTab,
   onInspectMolecule,
+  onPinMolecule,
+  pinnedSmilesSet,
 }) => {
   const { locale, t } = useI18n();
   const adv = ADVANCED_TRANSLATIONS[locale];
@@ -620,6 +630,14 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
           </section>
         </div>
       </div>
+
+      {/* v1.17.0: Batch Virtual HTS Funnel & 2D Chemical Space Scaffold Map */}
+      <VhtsFunnelCard
+        target={selectedTarget}
+        onAddCandidate={onAddCandidate}
+        onPinMolecule={onPinMolecule}
+        pinnedSmilesSet={pinnedSmilesSet}
+      />
     </div>
   );
 };

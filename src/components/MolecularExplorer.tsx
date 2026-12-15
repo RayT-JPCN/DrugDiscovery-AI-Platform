@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, Check, Plus, RotateCcw, Sparkles, Undo2 } from 'lucide-react';
+import { Copy, Check, Pencil, Pin, Plus, RotateCcw, Sparkles, Trash2, Undo2 } from 'lucide-react';
 import { analyzeMolecule, tanimotoSimilarity } from '../scientific/smiles';
 import { predictEsolSolubility, predictTox21 } from '../scientific/predictions';
 import {
@@ -9,6 +9,10 @@ import {
   type AtomRiskCategory,
   type FragmentPaletteItem,
 } from '../scientific/clinicalDoseAndSketcher';
+import {
+  mutateAtomInGraphToSmiles,
+  type AtomMutationAction,
+} from '../scientific/v117Engine';
 import { Molecule2DViewer } from './Molecule2DViewer';
 import { MorganFingerprintBar } from './ScientificCharts';
 import { LeadOptimizationPanel } from './LeadOptimizationPanel';
@@ -17,10 +21,17 @@ import { SynthesisPainsCard } from './SynthesisPainsCard';
 import { CypSoftSpotCard } from './CypSoftSpotCard';
 import { BioisostereHopCard } from './BioisostereHopCard';
 import { SarRGroupWorkbenchCard } from './SarRGroupWorkbenchCard';
+import { FtoPatentScannerCard } from './FtoPatentScannerCard';
+import { ProcessChemRfqCard } from './ProcessChemRfqCard';
+import { StereochemistryLabCard } from './StereochemistryLabCard';
+import { CovalentWarheadLabCard } from './CovalentWarheadLabCard';
+import { VisualFragmentBuilderCard } from './VisualFragmentBuilderCard';
 import { useI18n } from '../i18n/I18nContext';
 import { getLocalizedPresets } from '../i18n/localizedDatasets';
 import { V111_COPY } from '../i18n/v111Translations';
 import { V112_COPY } from '../i18n/v112Translations';
+import { V116_COPY } from '../i18n/v116Translations';
+import { V117_COPY } from '../i18n/v117Translations';
 import {
   translateApplicabilityDomain,
   translateRiskLevel,
@@ -33,6 +44,13 @@ interface MolecularExplorerProps {
   initialName: string;
   activeTarget: ProteinTarget;
   onAddToWorkspace: (name: string, smiles: string) => string | null;
+  onPinMolecule?: (item: {
+    name: string;
+    smiles: string;
+    sourceLabel: string;
+    targetSymbol: string;
+  }) => void;
+  pinnedSmilesSet?: Set<string>;
 }
 
 export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
@@ -40,9 +58,13 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
   initialName,
   activeTarget,
   onAddToWorkspace,
+  onPinMolecule,
+  pinnedSmilesSet,
 }) => {
   const { locale, t } = useI18n();
   const v111 = V111_COPY[locale];
+  const v116Compare = V116_COPY[locale].compareAndFocus;
+  const v117Editor = V117_COPY[locale].atomEditor;
   const presets = useMemo(() => getLocalizedPresets(locale), [locale]);
 
   const [smilesInput, setSmilesInput] = useState(initialSmiles);
@@ -56,6 +78,10 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
   const [copiedJson, setCopiedJson] = useState(false);
   const [addedFeedback, setAddedFeedback] = useState<string | null>(null);
 
+  // v1.17.0: Interactive 2D Atom Click-Editor state
+  const [atomEditMode, setAtomEditMode] = useState(false);
+  const [selectedAtomId, setSelectedAtomId] = useState<number | null>(null);
+
   // v1.11.0: 2D Atom Risk Layer Toggles & Interactive Fragment Sketcher History
   const [riskLayers, setRiskLayers] = useState<Record<AtomRiskCategory, boolean>>({
     pains: true,
@@ -65,10 +91,15 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
   const [fragmentHistory, setFragmentHistory] = useState<
     Array<{ smiles: string; name: string; applied: string }>
   >([]);
+  const [fragmentRedoStack, setFragmentRedoStack] = useState<
+    Array<{ smiles: string; name: string; applied: string }>
+  >([]);
   const [baselineSnapshot, setBaselineSnapshot] = useState<{
     mw: number;
     logP: number;
     logS: number;
+    tpsa: number;
+    qed: number;
     smiles: string;
     name: string;
   } | null>(() => {
@@ -79,6 +110,8 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
       mw: res.descriptors.molecularWeight,
       logP: res.descriptors.logP,
       logS: esol.logS,
+      tpsa: res.descriptors.tpsa,
+      qed: res.descriptors.qedEstimate,
       smiles: initialSmiles,
       name: initialName,
     };
@@ -122,6 +155,7 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
     setSmilesInput(preset.smiles);
     setMolName(preset.name);
     setFragmentHistory([]);
+    setFragmentRedoStack([]);
     const parsed = analyzeMolecule(preset.smiles, { name: preset.name });
     if (parsed.success) {
       const esol = predictEsolSolubility(parsed.descriptors);
@@ -129,6 +163,8 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
         mw: parsed.descriptors.molecularWeight,
         logP: parsed.descriptors.logP,
         logS: esol.logS,
+        tpsa: parsed.descriptors.tpsa,
+        qed: parsed.descriptors.qedEstimate,
         smiles: preset.smiles,
         name: preset.name,
       });
@@ -175,6 +211,7 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
     if (fragmentHistory.length === 0) return;
     const prev = fragmentHistory[fragmentHistory.length - 1];
     setFragmentHistory((h) => h.slice(0, -1));
+    setFragmentRedoStack((r) => [...r.slice(-9), { smiles: smilesInput, name: molName, applied: prev.applied }]);
     setSmilesInput(prev.smiles);
     setMolName(prev.name);
     const parsed = analyzeMolecule(prev.smiles, { name: prev.name });
@@ -183,9 +220,70 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
     }
   };
 
+  const handleRedoFragment = () => {
+    if (fragmentRedoStack.length === 0) return;
+    const next = fragmentRedoStack[fragmentRedoStack.length - 1];
+    setFragmentRedoStack((r) => r.slice(0, -1));
+    setFragmentHistory((h) => [...h.slice(-9), { smiles: smilesInput, name: molName, applied: next.applied }]);
+    setSmilesInput(next.smiles);
+    setMolName(next.name);
+    const parsed = analyzeMolecule(next.smiles, { name: next.name });
+    if (parsed.success) {
+      setAnalysis(parsed);
+    }
+  };
+
+  const handleVisualBuilderAttach = (
+    nextSmiles: string,
+    nextName: string,
+    nextAnalysis: MoleculeAnalysisResult,
+    tag: string
+  ) => {
+    setErrorMsg(null);
+    setFragmentHistory((prev) => [...prev.slice(-9), { smiles: smilesInput, name: molName, applied: tag }]);
+    setFragmentRedoStack([]);
+    setSmilesInput(nextSmiles);
+    setMolName(nextName);
+    setAnalysis({ ...nextAnalysis, name: nextName });
+  };
+
+  const handleAtomMutation = (action: AtomMutationAction, badgeLabel: string) => {
+    if (!analysis || selectedAtomId === null) return;
+    setErrorMsg(null);
+    const res = mutateAtomInGraphToSmiles(
+      analysis.descriptors.canonicalSmiles,
+      selectedAtomId,
+      action
+    );
+    if (!res.success || !res.nextSmiles) {
+      setErrorMsg(res.error ?? 'Atom mutation failed');
+      return;
+    }
+    const parsed = analyzeMolecule(res.nextSmiles);
+    if (!parsed.success) {
+      setErrorMsg(parsed.error);
+      return;
+    }
+    const baseName = molName.trim() || analysis.name || 'Molecule';
+    const nextName = `${baseName.replace(/\s*\[.*\]$/, '')} [${badgeLabel}]`;
+    setFragmentHistory((prev) => [
+      ...prev.slice(-9),
+      { smiles: smilesInput, name: molName, applied: badgeLabel },
+    ]);
+    setFragmentRedoStack([]);
+    setSmilesInput(parsed.descriptors.canonicalSmiles);
+    setMolName(nextName);
+    setAnalysis({ ...parsed, name: nextName });
+    if (action.kind === 'delete') {
+      setSelectedAtomId(null);
+    }
+  };
+
   const handleResetToParent = () => {
     if (!baselineSnapshot) return;
     setFragmentHistory([]);
+    setFragmentRedoStack([]);
+    setSelectedAtomId(null);
     setSmilesInput(baselineSnapshot.smiles);
     setMolName(baselineSnapshot.name);
     const parsed = analyzeMolecule(baselineSnapshot.smiles, { name: baselineSnapshot.name });
@@ -253,7 +351,33 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
         </div>
 
         {analysis && (
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {onPinMolecule && (
+              <button
+                type="button"
+                data-testid="pin-molecule-btn"
+                onClick={() =>
+                  onPinMolecule({
+                    name: displayAnalysisName || analysis.moleculeId,
+                    smiles: analysis.descriptors.canonicalSmiles,
+                    sourceLabel: 'Explorer',
+                    targetSymbol: activeTarget.symbol,
+                  })
+                }
+                className={`px-3.5 py-2 text-xs font-medium border rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                  pinnedSmilesSet?.has(analysis.descriptors.canonicalSmiles)
+                    ? 'bg-blue-50 text-blue-800 border-blue-300'
+                    : 'bg-white text-slate-700 hover:bg-slate-50 border-slate-300'
+                }`}
+              >
+                <Pin className="w-3.5 h-3.5" />
+                <span>
+                  {pinnedSmilesSet?.has(analysis.descriptors.canonicalSmiles)
+                    ? v116Compare.pinnedBtn
+                    : v116Compare.pinBtn}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleAddWorkspace}
@@ -425,6 +549,116 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
                 </div>
               )}
 
+              {/* v1.17.0: Interactive 2D Atom Click-Editor Toolbar */}
+              <div
+                data-testid="atom-editor-toolbar"
+                className="bg-slate-50 border border-slate-200 rounded-md px-3 py-2 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid="atom-edit-mode-toggle"
+                    onClick={() => {
+                      setAtomEditMode((prev) => {
+                        const next = !prev;
+                        if (!next) setSelectedAtomId(null);
+                        return next;
+                      });
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded border transition-colors cursor-pointer ${
+                      atomEditMode
+                        ? 'bg-blue-700 text-white border-blue-700'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>{atomEditMode ? v117Editor.modeToggleOn : v117Editor.modeToggleOff}</span>
+                  </button>
+
+                  {atomEditMode && (
+                    <div className="flex items-center gap-2 text-[11px] font-mono text-slate-600">
+                      {selectedAtomId !== null && analysis.graph.atoms[selectedAtomId] ? (
+                        <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
+                          {v117Editor.selectedAtomLabel}: #{selectedAtomId} (
+                          {analysis.graph.atoms[selectedAtomId].element}, H:
+                          {analysis.graph.atoms[selectedAtomId].implicitH})
+                        </span>
+                      ) : (
+                        <span className="font-sans text-slate-500">
+                          {v117Editor.promptSelectAtom}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {atomEditMode && selectedAtomId !== null && analysis.graph.atoms[selectedAtomId] && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-slate-200 text-[11px]">
+                    <span className="font-semibold text-slate-600">{v117Editor.replaceLabel}:</span>
+                    {(['C', 'N', 'O', 'F', 'Cl', 'S'] as const).map((el) => (
+                      <button
+                        key={el}
+                        type="button"
+                        data-testid={`atom-action-${el}`}
+                        onClick={() =>
+                          handleAtomMutation({ kind: 'replace', element: el }, `→${el}`)
+                        }
+                        className="px-2 py-0.5 font-mono font-semibold bg-white hover:bg-blue-50 text-slate-800 border border-slate-300 hover:border-blue-400 rounded cursor-pointer"
+                      >
+                        {el}
+                      </button>
+                    ))}
+
+                    <span className="font-semibold text-slate-600 ml-1">
+                      {v117Editor.attachLabel}:
+                    </span>
+                    {(
+                      [
+                        { key: 'CH3' as const, label: '-CH3' },
+                        { key: 'OH' as const, label: '-OH' },
+                        { key: 'F' as const, label: '-F' },
+                        { key: 'NH2' as const, label: '-NH2' },
+                        { key: 'CN' as const, label: '-CN' },
+                      ]
+                    ).map((grp) => (
+                      <button
+                        key={grp.key}
+                        type="button"
+                        data-testid={`atom-action-attach-${grp.key}`}
+                        onClick={() =>
+                          handleAtomMutation({ kind: 'attach', group: grp.key }, grp.label)
+                        }
+                        className="px-2 py-0.5 font-mono font-semibold bg-white hover:bg-teal-50 text-teal-900 border border-slate-300 hover:border-teal-400 rounded cursor-pointer"
+                      >
+                        {grp.label}
+                      </button>
+                    ))}
+
+                    <button
+                      type="button"
+                      data-testid="atom-action-delete"
+                      onClick={() => handleAtomMutation({ kind: 'delete' }, '-Atom')}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 font-medium bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>{v117Editor.deleteAtomBtn}</span>
+                    </button>
+
+                    {fragmentHistory.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="atom-action-undo"
+                        onClick={handleUndoFragment}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 font-medium bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded cursor-pointer"
+                      >
+                        <Undo2 className="w-3 h-3" />
+                        <span>{v117Editor.undoBtn}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <Molecule2DViewer
                 graph={analysis.graph}
                 title={displayAnalysisName}
@@ -432,6 +666,9 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
                 heightClass="h-[360px]"
                 atomHighlights={atomRiskMap?.atomRisks}
                 activeRiskLayers={riskLayers}
+                interactiveEditMode={atomEditMode}
+                selectedAtomId={selectedAtomId}
+                onSelectAtom={(atomId) => setSelectedAtomId(atomId)}
               />
 
               {/* Flagged Motif Legend */}
@@ -566,6 +803,36 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
                 {analysis.descriptors.morganOnBits.length > 20 ? ' ...' : ''}
               </div>
             </section>
+
+            {/* v1.19.0: Visual MedChem Fragment Builder (Click-to-Attach + Undo/Redo + Deltas) */}
+            {quickPredictions && (
+              <VisualFragmentBuilderCard
+                currentSmiles={smilesInput || analysis.descriptors.canonicalSmiles}
+                currentName={molName || analysis.name || 'Molecule'}
+                baselineSnapshot={baselineSnapshot}
+                currentAnalysis={analysis}
+                currentLogS={quickPredictions.esol.logS}
+                canUndo={fragmentHistory.length > 0}
+                canRedo={fragmentRedoStack.length > 0}
+                historyCount={fragmentHistory.length}
+                onAttachResult={handleVisualBuilderAttach}
+                onUndo={handleUndoFragment}
+                onRedo={handleRedoFragment}
+                onReset={handleResetToParent}
+                onPinVariant={
+                  onPinMolecule
+                    ? () =>
+                        onPinMolecule({
+                          name: molName || analysis.name || 'Molecule',
+                          smiles: analysis.descriptors.canonicalSmiles,
+                          sourceLabel: 'Visual Fragment Builder',
+                          targetSymbol: activeTarget.symbol,
+                        })
+                    : undefined
+                }
+                isPinned={Boolean(pinnedSmilesSet?.has(analysis.descriptors.canonicalSmiles))}
+              />
+            )}
 
             {/* Tanimoto Similarity against Reference Set */}
             <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
@@ -800,6 +1067,27 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
       )}
 
       {analysis && (
+        <StereochemistryLabCard
+          smiles={analysis.descriptors.canonicalSmiles}
+          moleculeName={displayAnalysisName}
+          target={activeTarget}
+        />
+      )}
+
+      {analysis && (
+        <CovalentWarheadLabCard
+          smiles={analysis.descriptors.canonicalSmiles}
+          moleculeName={displayAnalysisName}
+          target={activeTarget}
+          onApplyWarheadSwap={(nextName, nextSmiles) => {
+            setSmilesInput(nextSmiles);
+            setMolName(nextName);
+            runAnalysis(nextSmiles, nextName);
+          }}
+        />
+      )}
+
+      {analysis && (
         <SarRGroupWorkbenchCard
           parentSmiles={analysis.descriptors.canonicalSmiles}
           parentName={displayAnalysisName}
@@ -810,6 +1098,28 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
             runAnalysis(nextSmiles, nextName);
           }}
           onAddToPool={onAddToWorkspace}
+        />
+      )}
+
+      {analysis && (
+        <FtoPatentScannerCard
+          smiles={analysis.descriptors.canonicalSmiles}
+          moleculeName={displayAnalysisName}
+          target={activeTarget}
+          onApplyHop={(nextName, nextSmiles) => {
+            setSmilesInput(nextSmiles);
+            setMolName(nextName);
+            runAnalysis(nextSmiles, nextName);
+          }}
+          onPinMolecule={onPinMolecule}
+        />
+      )}
+
+      {analysis && (
+        <ProcessChemRfqCard
+          smiles={analysis.descriptors.canonicalSmiles}
+          moleculeName={displayAnalysisName}
+          targetSymbol={activeTarget.symbol}
         />
       )}
 

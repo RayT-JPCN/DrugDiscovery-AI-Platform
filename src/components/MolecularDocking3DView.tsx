@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { ChevronDown, ChevronUp, Download, RotateCcw } from 'lucide-react';
+import { Activity, ChevronDown, ChevronUp, Download, Pause, Play, RotateCcw } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { ADVANCED_TRANSLATIONS } from '../i18n/advancedTranslations';
 import { ANALYTICS_TRANSLATIONS } from '../i18n/analyticsTranslations';
 import { V15_TRANSLATIONS } from '../i18n/v15Translations';
 import { V17_TRANSLATIONS } from '../i18n/v17Translations';
+import { V117_COPY } from '../i18n/v117Translations';
+import { V118_COPY } from '../i18n/v118Translations';
 import { getLocalizedTarget, localizeCandidateName } from '../i18n/localizedDatasets';
 import {
   ALPHAFOLD_BAND_COLORS,
@@ -18,6 +20,12 @@ import {
   type DockingSimulationResult,
   type PocketResidue3D,
 } from '../scientific/docking';
+import {
+  computeDualLigandOverlayMetrics,
+  extract3DPharmacophoreFeatures,
+  type PharmacophoreFeature3D,
+} from '../scientific/v117Engine';
+import { simulateMdTrajectory100Ns } from '../scientific/v118Engine';
 import { computeComplexInference } from '../scientific/inferenceEngine';
 import { exportCandidatesSdf, exportDockedComplexPdb } from '../scientific/chemExport';
 import type { ResearchProjectRun } from '../scientific/types';
@@ -72,6 +80,13 @@ const INTERACTION_COLOR: Record<PocketResidue3D['interactionType'], number> = {
   Covalent: 0xf59e0b,
   'Pi-Stacking': 0xc084fc,
   Hydrophobic: 0x34d399,
+};
+
+const PHARMACOPHORE_COLOR: Record<PharmacophoreFeature3D['kind'], number> = {
+  HBD: 0x38bdf8,
+  HBA: 0xf43f5e,
+  AROMATIC: 0xf59e0b,
+  HYDROPHOBIC: 0x10b981,
 };
 
 function makeResidueLabelSprite(text: string, colorHex: number): THREE.Sprite {
@@ -269,11 +284,15 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
   const ciCopy = V15_TRANSLATIONS[locale].complexInference;
   const guardrailCopy = V15_TRANSLATIONS[locale].xaiDiagnostics.guardrails;
   const exportCopy = V17_TRANSLATIONS[locale].exports;
+  const v117Dock = V117_COPY[locale].atomEditor;
+  const v118Md = V118_COPY[locale].mdTrajectory;
   const locTarget = getLocalizedTarget(currentRun.target, locale);
 
   const [selectedMolId, setSelectedMolId] = useState<string>(
     currentRun.evaluations[0]?.moleculeId ?? ''
   );
+  const [overlayMolId, setOverlayMolId] = useState<string>('');
+  const [showPharmacophore, setShowPharmacophore] = useState<boolean>(false);
   const [selectedPoseIdx, setSelectedPoseIdx] = useState<number>(1);
   const [colorMode, setColorMode] = useState<'domain' | 'plddt'>('plddt');
   const [showPocket, setShowPocket] = useState(true);
@@ -283,6 +302,8 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
   const [controlsOpen, setControlsOpen] = useState(true);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [mdFrameIdx, setMdFrameIdx] = useState<number>(0);
+  const [mdPlaying, setMdPlaying] = useState<boolean>(false);
 
   const effectiveEval = useMemo(() => {
     return (
@@ -295,6 +316,31 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     if (!effectiveEval) return null;
     return runMolecularDocking(effectiveEval, currentRun.target);
   }, [effectiveEval, currentRun.target]);
+
+  const overlayEval = useMemo(() => {
+    if (!overlayMolId || overlayMolId === effectiveEval?.moleculeId) return null;
+    return currentRun.evaluations.find((e) => e.moleculeId === overlayMolId) ?? null;
+  }, [currentRun.evaluations, overlayMolId, effectiveEval?.moleculeId]);
+
+  const overlayDockingResult: DockingSimulationResult | null = useMemo(() => {
+    if (!overlayEval) return null;
+    return runMolecularDocking(overlayEval, currentRun.target);
+  }, [overlayEval, currentRun.target]);
+
+  const pharmacophoreFeatures = useMemo(() => {
+    if (!dockingResult) return [];
+    return extract3DPharmacophoreFeatures(dockingResult);
+  }, [dockingResult]);
+
+  const overlayMetrics = useMemo(() => {
+    if (!dockingResult || !overlayDockingResult || !effectiveEval || !overlayEval) return null;
+    return computeDualLigandOverlayMetrics(
+      dockingResult,
+      overlayDockingResult,
+      effectiveEval.smiles,
+      overlayEval.smiles
+    );
+  }, [dockingResult, overlayDockingResult, effectiveEval, overlayEval]);
 
   const alphaFoldProfile = useMemo(() => {
     return buildAlphaFoldProfile(currentRun.target, dockingResult?.residues ?? []);
@@ -318,6 +364,33 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     );
   }, [dockingResult, selectedPoseIdx]);
 
+  // v1.18.0: 100 ns MD Stability Trajectory (21 frames across 0..100 ns)
+  const mdResult = useMemo(() => {
+    if (!dockingResult || !effectiveEval) return null;
+    return simulateMdTrajectory100Ns(dockingResult, effectiveEval, currentRun.target);
+  }, [dockingResult, effectiveEval, currentRun.target]);
+
+  const activeMdFrame = useMemo(() => {
+    if (!mdResult || mdResult.frames.length === 0) return null;
+    return mdResult.frames[Math.min(mdFrameIdx, mdResult.frames.length - 1)] ?? mdResult.frames[0];
+  }, [mdResult, mdFrameIdx]);
+
+  // Reset MD playback cleanly when switching candidate or docking pose
+  useEffect(() => {
+    setMdFrameIdx(0);
+    setMdPlaying(false);
+  }, [effectiveEval?.moleculeId, selectedPoseIdx]);
+
+  // Bounded software-WebGL-safe stepped timer (360ms/frame, never 60Hz setState)
+  useEffect(() => {
+    if (!mdPlaying || !mdResult) return;
+    const totalFrames = mdResult.frames.length;
+    const id = window.setInterval(() => {
+      setMdFrameIdx((prev) => (prev + 1) % totalFrames);
+    }, 360);
+    return () => window.clearInterval(id);
+  }, [mdPlaying, mdResult]);
+
   // Three.js scene refs
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneApiRef = useRef<{
@@ -327,6 +400,8 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     pocketGroup: THREE.Group;
     residueGroup: THREE.Group;
     ligandGroup: THREE.Group;
+    overlayGroup: THREE.Group;
+    pharmacophoreGroup: THREE.Group;
     contactGroup: THREE.Group;
     requestRender: () => void;
     resetCamera: () => void;
@@ -417,8 +492,17 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     const pocketGroup = buildProteinPocketHelices();
     const residueGroup = new THREE.Group();
     const ligandGroup = new THREE.Group();
+    const overlayGroup = new THREE.Group();
+    const pharmacophoreGroup = new THREE.Group();
     const contactGroup = new THREE.Group();
-    scene.add(pocketGroup, residueGroup, ligandGroup, contactGroup);
+    scene.add(
+      pocketGroup,
+      residueGroup,
+      ligandGroup,
+      overlayGroup,
+      pharmacophoreGroup,
+      contactGroup
+    );
 
     let rafId = 0;
     let timerId = 0;
@@ -473,6 +557,8 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       pocketGroup,
       residueGroup,
       ligandGroup,
+      overlayGroup,
+      pharmacophoreGroup,
       contactGroup,
       requestRender,
       resetCamera,
@@ -490,6 +576,8 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       disposeObjectTree(pocketGroup);
       disposeObjectTree(residueGroup);
       disposeObjectTree(ligandGroup);
+      disposeObjectTree(overlayGroup);
+      disposeObjectTree(pharmacophoreGroup);
       disposeObjectTree(contactGroup);
       envTex.dispose();
       pmrem.dispose();
@@ -506,28 +594,29 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     const api = sceneApiRef.current;
     if (!api || !dockingResult || !activePose) return;
 
-    const { pocketGroup, residueGroup, ligandGroup, contactGroup, requestRender } = api;
+    const {
+      pocketGroup,
+      residueGroup,
+      ligandGroup,
+      overlayGroup,
+      pharmacophoreGroup,
+      contactGroup,
+      requestRender,
+    } = api;
 
     // Clear previous dynamic meshes cleanly
-    while (ligandGroup.children.length > 0) {
-      const child = ligandGroup.children[0];
-      ligandGroup.remove(child);
-      disposeObjectTree(child);
-    }
-    while (residueGroup.children.length > 0) {
-      const child = residueGroup.children[0];
-      residueGroup.remove(child);
-      disposeObjectTree(child);
-    }
-    while (contactGroup.children.length > 0) {
-      const child = contactGroup.children[0];
-      contactGroup.remove(child);
-      disposeObjectTree(child);
+    for (const grp of [ligandGroup, overlayGroup, pharmacophoreGroup, residueGroup, contactGroup]) {
+      while (grp.children.length > 0) {
+        const child = grp.children[0];
+        grp.remove(child);
+        disposeObjectTree(child);
+      }
     }
 
-    // Apply pocket visibility, explode scale, and AlphaFold pLDDT vs domain ribbon colors
+    // Apply pocket visibility, explode scale, MD pocket breathing, and AlphaFold pLDDT vs domain ribbon colors
     pocketGroup.visible = showPocket;
-    const pocketScale = 1 + explodeFactor * 0.28;
+    const mdBreath = activeMdFrame && activeMdFrame.frameIndex > 0 ? activeMdFrame.pocketBreathScale : 1;
+    const pocketScale = (1 + explodeFactor * 0.28) * mdBreath;
     pocketGroup.scale.setScalar(pocketScale);
 
     const primaryDomBand = alphaFoldProfile.domains[1]?.band ?? 'very_high';
@@ -547,10 +636,20 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       }
     });
 
-    // Transform ligand according to active docking pose
-    const poseOffset = new THREE.Vector3(...activePose.offset);
+    // Transform ligand according to active docking pose + 100 ns MD frame thermal displacement
+    const mdOff = activeMdFrame && activeMdFrame.frameIndex > 0 ? activeMdFrame.ligandOffset : [0, 0, 0];
+    const mdRot = activeMdFrame && activeMdFrame.frameIndex > 0 ? activeMdFrame.ligandRotDelta : [0, 0, 0];
+    const poseOffset = new THREE.Vector3(
+      activePose.offset[0] + mdOff[0],
+      activePose.offset[1] + mdOff[1],
+      activePose.offset[2] + mdOff[2]
+    );
     const poseQuat = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(...activePose.rotationEuler)
+      new THREE.Euler(
+        activePose.rotationEuler[0] + mdRot[0],
+        activePose.rotationEuler[1] + mdRot[1],
+        activePose.rotationEuler[2] + mdRot[2]
+      )
     );
 
     const worldAtomPos = new Map<number, THREE.Vector3>();
@@ -691,9 +790,89 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       }
     }
 
+    // v1.17.0: Dual-Ligand 3D Ghost Overlay (translucent cyan conformer)
+    if (overlayDockingResult) {
+      const ovPose = overlayDockingResult.poses[0];
+      const ovOffset = ovPose ? new THREE.Vector3(...ovPose.offset) : new THREE.Vector3();
+      const ovQuat = ovPose
+        ? new THREE.Quaternion().setFromEuler(new THREE.Euler(...ovPose.rotationEuler))
+        : new THREE.Quaternion();
+      const ovAtomMat = new THREE.MeshStandardMaterial({
+        color: 0x22d3ee,
+        emissive: 0x0891b2,
+        emissiveIntensity: 0.35,
+        roughness: 0.25,
+        metalness: 0.1,
+        transparent: true,
+        opacity: 0.48,
+        depthWrite: false,
+      });
+      const ovBondMat = new THREE.MeshStandardMaterial({
+        color: 0x67e8f9,
+        roughness: 0.35,
+        transparent: true,
+        opacity: 0.44,
+        depthWrite: false,
+      });
+      const ovGeo = new THREE.SphereGeometry(0.24, 14, 12);
+      const ovWorldPos = new Map<number, THREE.Vector3>();
+      for (const atom of overlayDockingResult.atoms3D) {
+        const pos = new THREE.Vector3(atom.x, atom.y, atom.z)
+          .applyQuaternion(ovQuat)
+          .add(ovOffset);
+        ovWorldPos.set(atom.id, pos);
+        const mesh = new THREE.Mesh(ovGeo, ovAtomMat);
+        mesh.position.copy(pos);
+        overlayGroup.add(mesh);
+      }
+      for (const bond of overlayDockingResult.bonds3D) {
+        const p1 = ovWorldPos.get(bond.from);
+        const p2 = ovWorldPos.get(bond.to);
+        if (!p1 || !p2) continue;
+        overlayGroup.add(buildCylinderBetween(p1, p2, 0.055, ovBondMat));
+      }
+    }
+
+    // v1.17.0: 3D Pharmacophore Feature Spheres (HBD / HBA / Aromatic / Hydrophobic)
+    if (showPharmacophore && pharmacophoreFeatures.length > 0) {
+      for (const feat of pharmacophoreFeatures) {
+        const featPos = new THREE.Vector3(feat.x, feat.y, feat.z)
+          .applyQuaternion(poseQuat)
+          .add(poseOffset);
+        const featColor = PHARMACOPHORE_COLOR[feat.kind] ?? 0x38bdf8;
+        const sphereMat = new THREE.MeshStandardMaterial({
+          color: featColor,
+          emissive: featColor,
+          emissiveIntensity: 0.25,
+          roughness: 0.3,
+          transparent: true,
+          opacity: 0.24,
+          depthWrite: false,
+        });
+        const sphereGeo = new THREE.SphereGeometry(feat.radius, 18, 14);
+        const sphereMesh = new THREE.Mesh(sphereGeo, sphereMat);
+        sphereMesh.position.copy(featPos);
+        pharmacophoreGroup.add(sphereMesh);
+
+        const wireRingMat = new THREE.MeshBasicMaterial({
+          color: featColor,
+          wireframe: true,
+          transparent: true,
+          opacity: 0.22,
+          depthWrite: false,
+        });
+        const wireRing = new THREE.Mesh(sphereGeo.clone(), wireRingMat);
+        wireRing.position.copy(featPos);
+        pharmacophoreGroup.add(wireRing);
+      }
+    }
+
     requestRender();
   }, [
     dockingResult,
+    overlayDockingResult,
+    pharmacophoreFeatures,
+    showPharmacophore,
     activePose,
     alphaFoldProfile,
     colorMode,
@@ -701,6 +880,7 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     showContacts,
     showLabels,
     explodeFactor,
+    activeMdFrame,
   ]);
 
   if (!dockingResult || !activePose) {
@@ -737,6 +917,7 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
               onChange={(e) => {
                 setSelectedMolId(e.target.value);
                 setSelectedPoseIdx(1);
+                if (overlayMolId === e.target.value) setOverlayMolId('');
               }}
               className="h-9 px-3 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600"
             >
@@ -745,6 +926,27 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
                   #{ev.rank} {localizeCandidateName(ev.moleculeId, ev.name, locale)}
                 </option>
               ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="docking-overlay-select" className="block text-[11px] text-slate-500">
+              {v117Dock.overlayLabel}
+            </label>
+            <select
+              id="docking-overlay-select"
+              data-testid="docking-overlay-select"
+              value={overlayMolId}
+              onChange={(e) => setOverlayMolId(e.target.value)}
+              className="h-9 px-3 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-cyan-600"
+            >
+              <option value="">{v117Dock.overlayNone}</option>
+              {currentRun.evaluations
+                .filter((ev) => ev.moleculeId !== effectiveEval?.moleculeId)
+                .map((ev) => (
+                  <option key={ev.moleculeId} value={ev.moleculeId}>
+                    #{ev.rank} {localizeCandidateName(ev.moleculeId, ev.name, locale)}
+                  </option>
+                ))}
             </select>
           </div>
           <button
@@ -840,36 +1042,71 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       {/* Interactive 3D WebGL Docking Stage */}
       <section className="relative bg-slate-950 border border-slate-800 rounded-lg overflow-hidden">
         {/* Top-left subtle legend */}
-        <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-3 px-3 py-1.5 rounded bg-slate-950/90 border border-slate-800 text-[11px] font-mono text-slate-200 pointer-events-none">
-          <span>
-            {locTarget.symbol} · PDB {locTarget.pdbId}
-          </span>
-          {colorMode === 'plddt' ? (
-            <>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2 h-2 rounded-xs bg-[#0053D6] inline-block" />
-                &gt;90
+        <div className="absolute top-3 left-3 z-10 flex flex-col gap-1.5 pointer-events-none">
+          <div className="flex flex-wrap items-center gap-3 px-3 py-1.5 rounded bg-slate-950/90 border border-slate-800 text-[11px] font-mono text-slate-200">
+            <span>
+              {locTarget.symbol} · PDB {locTarget.pdbId}
+            </span>
+            {colorMode === 'plddt' ? (
+              <>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-xs bg-[#0053D6] inline-block" />
+                  &gt;90
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-xs bg-[#65CBF3] inline-block" />
+                  70–90
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-xs bg-[#FFDB13] inline-block" />
+                  50–70
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-xs bg-[#FF7D45] inline-block" />
+                  &lt;50
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="text-sky-400">━ H-Bond</span>
+                <span className="text-amber-400">━ Covalent</span>
+                <span className="text-emerald-400">━ Hydrophobic</span>
+                <span className="text-purple-400">━ π-Stack</span>
+              </>
+            )}
+          </div>
+
+          {overlayMetrics && overlayEval && (
+            <div
+              data-testid="docking-overlay-metrics"
+              className="flex flex-wrap items-center gap-3 px-3 py-1.5 rounded bg-slate-950/92 border border-cyan-500/40 text-[11px] font-mono text-cyan-200"
+            >
+              <span className="font-semibold text-cyan-300">
+                Overlay: {localizeCandidateName(overlayEval.moleculeId, overlayEval.name, locale)}
               </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2 h-2 rounded-xs bg-[#65CBF3] inline-block" />
-                70–90
+              <span>
+                {v117Dock.rmsdLabel}: {overlayMetrics.alignedRmsdAngstrom.toFixed(2)} Å
               </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2 h-2 rounded-xs bg-[#FFDB13] inline-block" />
-                50–70
+              <span>
+                {v117Dock.pharmMatchLabel}: {overlayMetrics.pharmacophoreMatchPct}%
               </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2 h-2 rounded-xs bg-[#FF7D45] inline-block" />
-                &lt;50
+              <span>
+                {v117Dock.shapeOverlapLabel}: {overlayMetrics.shapeOverlapPct}%
               </span>
-            </>
-          ) : (
-            <>
-              <span className="text-sky-400">━ H-Bond</span>
-              <span className="text-amber-400">━ Covalent</span>
-              <span className="text-emerald-400">━ Hydrophobic</span>
-              <span className="text-purple-400">━ π-Stack</span>
-            </>
+            </div>
+          )}
+
+          {activeMdFrame && (mdFrameIdx > 0 || mdPlaying) && (
+            <div
+              data-testid="docking-md-hud"
+              className="flex flex-wrap items-center gap-3 px-3 py-1 rounded bg-slate-950/92 border border-emerald-500/40 text-[11px] font-mono text-emerald-200"
+            >
+              <span className="font-semibold text-emerald-300">
+                MD t = {activeMdFrame.timeNs} ns
+              </span>
+              <span>RMSD: {activeMdFrame.ligandRmsdA.toFixed(2)} Å</span>
+              <span>MM-GBSA: {activeMdFrame.mmGbsaKcal.toFixed(1)} kcal/mol</span>
+            </div>
           )}
         </div>
 
@@ -973,6 +1210,16 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
                   />
                   <span>{d.toggleLabels}</span>
                 </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-cyan-200">
+                  <input
+                    type="checkbox"
+                    data-testid="docking-pharmacophore-toggle"
+                    checked={showPharmacophore}
+                    onChange={(e) => setShowPharmacophore(e.target.checked)}
+                    className="rounded border-slate-600"
+                  />
+                  <span>{v117Dock.pharmacophoreToggle}</span>
+                </label>
 
                 <label className="inline-flex items-center gap-2">
                   <span className="text-slate-400">{d.explodeLabel}</span>
@@ -1001,6 +1248,240 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
           )}
         </div>
       </section>
+
+      {/* v1.18.0: 100 ns Molecular Dynamics (MD) Stability & 3D Trajectory Playback Card */}
+      {mdResult && activeMdFrame && (
+        <section
+          data-testid="md-trajectory-card"
+          className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="space-y-1 max-w-3xl">
+              <div className="flex items-center gap-2">
+                <Activity className="w-4 h-4 text-emerald-700 shrink-0" />
+                <h2 className="text-sm font-bold text-slate-900">{v118Md.title}</h2>
+                <span
+                  className={`px-2 py-0.5 text-[10px] font-mono font-bold rounded border whitespace-nowrap ${
+                    mdResult.stabilityVerdict === 'STABLE_LOCKED'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : mdResult.stabilityVerdict === 'MODERATE_BREATHING'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-rose-50 text-rose-800 border-rose-200'
+                  }`}
+                >
+                  {mdResult.stabilityVerdict}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">{v118Md.subtitle}</p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="md-play-toggle"
+                onClick={() => setMdPlaying((p) => !p)}
+                className={`h-8 px-3 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  mdPlaying
+                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                    : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                }`}
+              >
+                {mdPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                <span>{mdPlaying ? v118Md.pauseBtn : v118Md.playBtn}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="md-reset-btn"
+                onClick={() => {
+                  setMdPlaying(false);
+                  setMdFrameIdx(0);
+                }}
+                className="h-8 px-2.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{v118Md.resetBtn}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Interactive 0–100 ns Timeline Slider */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-3">
+            <div className="flex items-center gap-2 shrink-0 text-xs">
+              <span className="text-slate-600 font-medium">{v118Md.timeLabel}:</span>
+              <span
+                data-testid="md-time-readout"
+                className="font-mono font-bold tabular-nums text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded"
+              >
+                {activeMdFrame.timeNs} ns / {mdResult.totalDurationNs} ns
+              </span>
+            </div>
+            <input
+              type="range"
+              data-testid="md-frame-slider"
+              aria-label={v118Md.timeLabel}
+              min={0}
+              max={mdResult.frames.length - 1}
+              step={1}
+              value={mdFrameIdx}
+              onChange={(e) => {
+                setMdPlaying(false);
+                setMdFrameIdx(Number(e.target.value));
+              }}
+              className="flex-1 accent-emerald-600 cursor-pointer"
+            />
+            <div className="flex items-center gap-3 shrink-0 text-[11px] font-mono text-slate-600 tabular-nums">
+              <span>RMSD: {activeMdFrame.ligandRmsdA.toFixed(2)} Å</span>
+              <span>ΔG(t): {activeMdFrame.mmGbsaKcal.toFixed(1)} kcal/mol</span>
+            </div>
+          </div>
+
+          {/* 4 MD Quantitative KPI Tiles */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+              <div className="text-[11px] text-slate-500">{v118Md.kpiMeanRmsd}</div>
+              <div className="mt-1 text-lg font-mono font-bold tabular-nums text-slate-900">
+                {mdResult.meanRmsdA.toFixed(2)} <span className="text-xs font-normal text-slate-500">Å</span>
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+              <div className="text-[11px] text-slate-500">{v118Md.kpiMaxRmsd}</div>
+              <div className="mt-1 text-lg font-mono font-bold tabular-nums text-slate-900">
+                {mdResult.maxRmsdA.toFixed(2)} <span className="text-xs font-normal text-slate-500">Å</span>
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+              <div className="text-[11px] text-slate-500">{v118Md.kpiMmGbsa}</div>
+              <div className="mt-1 text-lg font-mono font-bold tabular-nums text-blue-700">
+                {mdResult.meanMmGbsaKcal.toFixed(1)}{' '}
+                <span className="text-xs font-normal text-slate-500">kcal/mol</span>
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+              <div className="text-[11px] text-slate-500">{v118Md.kpiVerdict}</div>
+              <div className="mt-1 text-xs font-mono font-bold text-emerald-800">
+                {mdResult.stabilityVerdict.replace(/_/g, ' ')}
+              </div>
+              <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                Final 100 ns: {mdResult.finalRmsdA.toFixed(2)} Å
+              </div>
+            </div>
+          </div>
+
+          {/* RMSD Trajectory SVG + Per-Residue Occupancy Bars */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            <div className="lg:col-span-7 rounded-lg border border-slate-200 bg-slate-50/40 p-3.5 space-y-2">
+              <h3 className="text-xs font-semibold text-slate-800">{v118Md.rmsdChartTitle}</h3>
+              {(() => {
+                const w = 520;
+                const h = 168;
+                const padL = 38;
+                const padR = 14;
+                const padT = 14;
+                const padB = 26;
+                const pw = w - padL - padR;
+                const ph = h - padT - padB;
+                const maxY = Math.max(3.0, Math.ceil(mdResult.maxRmsdA + 0.5));
+                const xOf = (ns: number) => padL + (ns / 100) * pw;
+                const yOf = (val: number) => padT + ph - (val / maxY) * ph;
+                const pathD = mdResult.frames
+                  .map((f, i) => `${i === 0 ? 'M' : 'L'} ${xOf(f.timeNs).toFixed(1)} ${yOf(f.ligandRmsdA).toFixed(1)}`)
+                  .join(' ');
+                const curX = xOf(activeMdFrame.timeNs);
+                const curY = yOf(activeMdFrame.ligandRmsdA);
+                return (
+                  <svg
+                    viewBox={`0 0 ${w} ${h}`}
+                    className="w-full h-auto"
+                    role="img"
+                    aria-label={v118Md.rmsdChartTitle}
+                  >
+                    {[0, 1, 2, 3].filter((v) => v <= maxY).map((tick) => {
+                      const y = yOf(tick);
+                      return (
+                        <g key={tick}>
+                          <line
+                            x1={padL}
+                            y1={y}
+                            x2={w - padR}
+                            y2={y}
+                            stroke={tick === 2 ? '#f59e0b' : '#e2e8f0'}
+                            strokeDasharray={tick === 2 ? '4 3' : undefined}
+                            strokeWidth={tick === 2 ? 1.4 : 1}
+                          />
+                          <text
+                            x={padL - 6}
+                            y={y + 3.5}
+                            textAnchor="end"
+                            className="fill-slate-500 text-[10px] font-mono"
+                          >
+                            {tick.toFixed(0)}Å
+                          </text>
+                        </g>
+                      );
+                    })}
+                    {[0, 25, 50, 75, 100].map((ns) => (
+                      <text
+                        key={ns}
+                        x={xOf(ns)}
+                        y={h - 6}
+                        textAnchor="middle"
+                        className="fill-slate-500 text-[10px] font-mono"
+                      >
+                        {ns}ns
+                      </text>
+                    ))}
+                    <path d={pathD} fill="none" stroke="#059669" strokeWidth={2.2} />
+                    {/* Active frame vertical cursor */}
+                    <line
+                      x1={curX}
+                      y1={padT}
+                      x2={curX}
+                      y2={padT + ph}
+                      stroke="#2563eb"
+                      strokeDasharray="3 2"
+                      strokeWidth={1.3}
+                    />
+                    <circle cx={curX} cy={curY} r={4} fill="#2563eb" stroke="#ffffff" strokeWidth={1.5} />
+                  </svg>
+                );
+              })()}
+            </div>
+
+            <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-slate-50/40 p-3.5 space-y-2.5">
+              <h3 className="text-xs font-semibold text-slate-800">{v118Md.occupancyTitle}</h3>
+              <div className="space-y-2">
+                {mdResult.residueContacts.map((rc) => (
+                  <div key={rc.residueId} className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-mono font-semibold text-slate-800">
+                        {rc.residueLabel}{' '}
+                        <span className="font-sans font-normal text-slate-500">
+                          ({rc.interactionType})
+                        </span>
+                      </span>
+                      <span className="font-mono tabular-nums text-slate-700">
+                        {rc.occupancyPct}% · {rc.meanDistanceA.toFixed(2)} Å
+                      </span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${
+                          rc.occupancyPct >= 75
+                            ? 'bg-emerald-500'
+                            : rc.occupancyPct >= 50
+                              ? 'bg-blue-500'
+                              : 'bg-amber-500'
+                        }`}
+                        style={{ width: `${rc.occupancyPct}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Quantitative Docking Pose Ranking & Pocket Contacts Tables */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

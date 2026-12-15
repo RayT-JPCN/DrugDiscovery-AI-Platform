@@ -1117,6 +1117,127 @@ app.get('/api/external/pubchem', async (req, res) => {
   }
 });
 
+// v1.16.0: Live PubChem 2D Similarity Patent FTO Scanner (rate-limited under /api/external)
+app.post('/api/external/fto-scan', async (req, res) => {
+  const body = (req.body ?? {}) as { smiles?: unknown; threshold?: unknown };
+  if (typeof body.smiles !== 'string') {
+    res.status(400).json({ error: '请提供有效的 SMILES 字符串用于 FTO 相似性扫描。' });
+    return;
+  }
+  const rawSmiles = body.smiles.trim();
+  if (rawSmiles.length < 2 || rawSmiles.length > 300 || /[\x00-\x1f\x7f<>]/.test(rawSmiles)) {
+    res.status(400).json({ error: 'SMILES 长度须在 2–300 字符内且不可包含控制字符。' });
+    return;
+  }
+  const parsed = analyzeMolecule(rawSmiles);
+  if (!parsed.success) {
+    res.status(400).json({ error: `SMILES 校验失败: ${parsed.error}` });
+    return;
+  }
+
+  const rawThresh = Number(body.threshold ?? 80);
+  const threshold = Number.isFinite(rawThresh)
+    ? Math.max(70, Math.min(98, Math.round(rawThresh)))
+    : 80;
+  const canonicalSmiles = parsed.descriptors.canonicalSmiles;
+
+  try {
+    const encodedSmiles = encodeURIComponent(canonicalSmiles);
+    const cidUrl = `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/fastsimilarity_2d/smiles/${encodedSmiles}/cids/JSON?Threshold=${threshold}&MaxRecords=8`;
+    let cids: number[] = [];
+    try {
+      const cidData = (await fetchAllowlistedJson(cidUrl)) as {
+        IdentifierList?: { CID?: unknown[] };
+      };
+      cids = (cidData?.IdentifierList?.CID ?? [])
+        .filter((c): c is number => typeof c === 'number' && Number.isInteger(c) && c > 0)
+        .slice(0, 6);
+    } catch (innerErr: unknown) {
+      // PubChem returns HTTP 404 when zero public compounds exceed the similarity threshold
+      if ((innerErr as { status?: number })?.status === 404) {
+        res.json({
+          sourceMode: 'pubchem-live',
+          threshold,
+          canonicalSmiles,
+          hits: [],
+          fallbackNotice: null,
+          fetchedAt: new Date().toISOString(),
+        });
+        return;
+      }
+      throw innerErr;
+    }
+
+    if (cids.length === 0) {
+      res.json({
+        sourceMode: 'pubchem-live',
+        threshold,
+        canonicalSmiles,
+        hits: [],
+        fallbackNotice: null,
+        fetchedAt: new Date().toISOString(),
+      });
+      return;
+    }
+
+    const propUrl = `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/${cids.join(',')}/property/CanonicalSMILES,ConnectivitySMILES,IsomericSMILES,MolecularFormula,MolecularWeight,IUPACName,Title/JSON`;
+    const propData = (await fetchAllowlistedJson(propUrl)) as {
+      PropertyTable?: {
+        Properties?: Array<{
+          CID?: number;
+          Title?: string;
+          CanonicalSMILES?: string;
+          ConnectivitySMILES?: string;
+          IsomericSMILES?: string;
+          SMILES?: string;
+          MolecularFormula?: string;
+          MolecularWeight?: string | number;
+          IUPACName?: string;
+        }>;
+      };
+    };
+
+    const hits = (propData?.PropertyTable?.Properties ?? [])
+      .map((item) => {
+        const cid = typeof item.CID === 'number' && Number.isInteger(item.CID) && item.CID > 0 ? item.CID : 0;
+        const hitSmiles =
+          item.CanonicalSMILES ??
+          item.ConnectivitySMILES ??
+          item.IsomericSMILES ??
+          item.SMILES ??
+          '';
+        return {
+          cid,
+          smiles: String(hitSmiles).slice(0, 400),
+          formula: String(item.MolecularFormula ?? '').slice(0, 40),
+          molecularWeight: Number(item.MolecularWeight ?? 0),
+          synonym: String(item.Title ?? '').slice(0, 100),
+          iupacName: String(item.IUPACName ?? '').slice(0, 160),
+        };
+      })
+      .filter((h) => h.cid > 0 && h.smiles.length > 0);
+
+    res.json({
+      sourceMode: 'pubchem-live',
+      threshold,
+      canonicalSmiles,
+      hits,
+      fallbackNotice: null,
+      fetchedAt: new Date().toISOString(),
+    });
+  } catch {
+    res.json({
+      sourceMode: 'local-fallback',
+      threshold,
+      canonicalSmiles,
+      hits: [],
+      fallbackNotice:
+        'PubChem 实时检索超时或限流，已自动切换为内置已上市药物基准库完成 Tanimoto 撞库校验。',
+      fetchedAt: new Date().toISOString(),
+    });
+  }
+});
+
 app.get('/api/external/uniprot', async (req, res) => {
   const query = sanitizeExternalQuery(req.query.q);
   if (!query) {

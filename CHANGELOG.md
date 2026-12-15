@@ -4,6 +4,62 @@ All notable updates to **旺财工作室 · DrugDiscovery AI Platform** are docu
 
 ---
 
+## [v1.19.0] — 2026-12-14 18:15 PST
+
+### Added & Enhanced
+- **Clinical DDI (Drug-Drug Interaction) & Transporter Risk Simulator (`src/scientific/v119Engine.ts`, `src/components/ClinicalDdiLabCard.tsx`, `PredictionDashboard.tsx`, `DiscoveryAutopilotView.tsx`)**:
+  - Models FDA basic-model $R_1$ ratios, reversible $\text{IC}_{50}$, Time-Dependent Inhibition (TDI/MBI) structural alerts, PXR/AhR induction risk, and victim $f_m\%$ across 5 major CYPs (`CYP3A4`, `CYP2D6`, `CYP2C9`, `CYP2C19`, `CYP1A2`), evaluates `P-gp`/`BCRP`/`OATP1B1` transporters, quantifies PPI gastric pH absorption drops, and simulates 6 clinical co-medication AUC fold-change scenarios (`Midazolam`, `Statins`, `S-Warfarin`, `Omeprazole PPI`, `Itraconazole`, `Rifampin`) with FDA trigger verdicts.
+- **CMC Salt/Co-Crystal Screening, FaSSIF Food Effect & ICH Q1A Forced Degradation Lab (`src/scientific/v119Engine.ts`, `src/components/SaltFormulationDegradationCard.tsx`)**:
+  - Ranks 10 pharmaceutical counter-ions/co-formers by $\Delta pK_a$ compliance, solubility gain, hygroscopicity, and ICH M7 sulfonate-ester / NDSRI nitrosamine alerts; plots pH 1.2–6.8 & biorelevant `FaSSIF`/`FeSSIF` 45-minute dissolution profiles; and maps 5-pathway ICH Q1A/Q1B forced degradation risks with packaging mitigations.
+- **Phase II PoC Sample Size, Biomarker Stratification & PoS / eNPV Calculator (`src/scientific/v119Engine.ts`, `src/components/Phase2TrialPosEnpvCard.tsx`, `src/scientific/v114Engine.ts`, `ClinicalTrialsPreIndCard.tsx`)**:
+  - Interactive Two-Arm RCT / Single-Arm Simon trial sizer adjusting biomarker prevalence, CDx sensitivity, control vs treatment rates, $\alpha$/Power, dropout, and peak sales to compute exact enrolled/screened $N$, site count, enrollment duration, genetics-calibrated `Phase I → NDA` PoS waterfall, and `Bear / Base / Bull` rNPV/eNPV valuation — automatically synchronized into exported Pre-IND Markdown dossiers.
+- **Sticky Section TOC Navigator & Visual MedChem Fragment Builder (`src/components/SectionTocNavigator.tsx`, `src/components/VisualFragmentBuilderCard.tsx`, `MolecularExplorer.tsx`)**:
+  - Adds a collapsible 4-group sticky outline with live keyword filtering across long dashboards (`Predictions` and `AI Discovery`) plus a 12-fragment click-to-attach MedChem builder in Molecular Explorer featuring Undo/Redo, live $\Delta\text{MW}/\Delta\text{cLogP}/\Delta\text{LogS}/\Delta\text{TPSA}/\Delta\text{QED}$ deltas, and 1-click Pin Compare.
+
+---
+
+## [v1.18.0] — 2026-12-14 16:05 PST
+
+### Added & Enhanced
+- **Covalent Warhead Kinetics ($k_{\text{inact}}/K_I$) & Reversible-Covalent Lab (`src/scientific/v118Engine.ts`, `src/components/CovalentWarheadLabCard.tsx`, `MolecularExplorer.tsx`, `PredictionDashboard.tsx`)**:
+  - Quantifies non-covalent affinity ($K_I$), inactivation rate ($k_{\text{inact}}$), second-order covalent efficiency ($k_{\text{inact}}/K_I$ in $\text{M}^{-1}\text{s}^{-1}$), GSH intrinsic half-life ($t_{1/2,\text{GSH}}$), and proteome selectivity across 6 warheads (`acrylamide`, `cyanoacrylamide`, `propiolamide`, `vinylsulfonamide`, `nitrile`, `chloroacetamide`), plots 0–48h Target Occupancy SVG curves accounting for target protein resynthesis turnover, and enables 1-click **Swap Warhead onto Scaffold** in Molecular Explorer.
+- **On-Target Safety, 8-Organ Expression Atlas & Human Genetic Evidence (`src/scientific/v118Engine.ts`, `src/components/OnTargetSafetyCard.tsx`, `src/scientific/v114Engine.ts`, `ClinicalTrialsPreIndCard.tsx`)**:
+  - Profiles 8-organ GTEx-style expression heatbars, gnomAD LoF intolerance (`pLI`), GWAS/Mendelian causal genetic tiering, and mechanism-based clinical adverse event monitoring plans, automatically synchronized into **Section 8** of exported Pre-IND Markdown dossiers.
+- **100 ns Molecular Dynamics (MD) Stability & Interactive 3D Trajectory Playback (`src/scientific/v118Engine.ts`, `src/components/MolecularDocking3DView.tsx`)**:
+  - Integrates 21-frame `0–100 ns` MD trajectory simulation with software-WebGL-safe stepped Play/Pause/Reset and timeline scrubbing animating ligand thermal fluctuation and pocket breathing in the 3D WebGL stage, paired with a Ligand Backbone RMSD (Å) SVG curve, MM-GBSA ΔG(t) KPI strip, and Per-Residue Interaction Occupancy (%) bars.
+- **Executive Go/No-Go 6-Slide Briefing Deck (`src/scientific/v118Engine.ts`, `src/components/ExecutiveBriefingDeckModal.tsx`, `App.tsx`, `PredictionDashboard.tsx`, `DiscoveryAutopilotView.tsx`)**:
+  - Adds a 1-click full-screen landscape presentation modal synthesizing all live dry-lab modules across 6 navigable slides (`Target & Genetics`, `Structure & FTO`, `Potency & Safety`, `BCS & Process CMC`, `PopPK & IND Gantt`, `Go/No-Go Verdict`) with Markdown export and Print/Save PDF support.
+
+---
+
+## [v1.17.0] — 2026-12-14 05:35 PST
+
+### Added & Enhanced
+- **Stereochemistry Audit, Chiral Switch & Atropisomer Lab (`src/scientific/v117Engine.ts`, `src/components/StereochemistryLabCard.tsx`, `MolecularExplorer.tsx`, `PredictionDashboard.tsx`, `DiscoveryAutopilotView.tsx`)**:
+  - Detects tetrahedral chiral centers (`@`/`@@` specified vs unspecified prochiral/racemic), E/Z double bonds, hindered biaryl atropisomer rotational barriers (`Class 1/2/3`), in vivo racemization risk, predicted Eudysmic Ratio, and compares `Single Enantiomer` vs `Racemate` vs `Achiral Redesign` strategies.
+- **IND-Enabling 28-Day GLP Toxicology, Critical-Path Gantt & Budget Planner (`src/scientific/v117Engine.ts`, `src/components/IndGlpToxGanttCard.tsx`, `src/scientific/v114Engine.ts`, `ClinicalTrialsPreIndCard.tsx`)**:
+  - Predicts 28-day Rat & Non-Rodent (`Beagle Dog` / `Cynomolgus Monkey`) NOAEL and FDA HED safety margins, evaluates 5 organ toxicity endpoints (Ames, DILI Rule-of-Two, ICH S7B hERG/QTc, Myelotoxicity, ICH S10 Phototoxicity), builds a 12–18 month PCC → IND critical-path Gantt schedule & itemized budget (`$K`), and auto-syncs into Section 7 of exported Pre-IND Markdown dossiers.
+- **Interactive 2D Atom Click-Editor + 3D Dual-Ligand Overlay & Pharmacophore Spheres (`Molecule2DViewer.tsx`, `MolecularExplorer.tsx`, `MolecularDocking3DView.tsx`)**:
+  - Enables direct atom click-selection on the 2D molecular canvas to swap elements (`C/N/O/F/Cl/S`), attach substituents (`-CH3/-OH/-F/-NH2/-CN`), delete leaf atoms, and undo edits; adds translucent cyan 3D dual-ligand overlay, toggleable 3D pharmacophore feature spheres (`HBD`/`HBA`/`Aromatic`/`Hydrophobic`), and live `RMSD Å` / `Pharmacophore Match %` / `3D Shape Overlap %` telemetry in 3D Docking.
+- **Batch Virtual HTS (vHTS) Screening Funnel & 2D Chemical Space Scaffold Map (`src/components/VhtsFunnelCard.tsx`, `ResearchWorkspace.tsx`, `App.tsx`)**:
+  - Screens a curated 120-compound 6-scaffold library or up to 300 pasted custom SMILES through a 5-stage funnel, renders an interactive `PC1` vs `PC2` SVG chemical-space cluster scatter plot, and provides 1-click **Add to Workspace** and **Pin Compare** on top scaffold hits.
+
+---
+
+## [v1.16.0] — 2026-12-13 18:05 PST
+
+### Added & Enhanced
+- **Live Patent Novelty & FTO Collision Scanner (`server.ts`, `src/scientific/v116Engine.ts`, `src/components/FtoPatentScannerCard.tsx`, `MolecularExplorer.tsx`, `DiscoveryAutopilotView.tsx`)**:
+  - Added rate-limited, allowlisted HTTPS backend proxy `POST /api/external/fto-scan` querying live PubChem 2D similarity (`fastsimilarity_2d/smiles/...`) with graceful fallback to the curated approved-drug reference library, classifying `GREEN_LIGHT (<0.70)` / `NEAR_NEIGHBOR (0.70–0.85)` / `HIGH_COLLISION (≥0.85)`, and offering 1-click **De-Collision Scaffold Hop** alternatives.
+- **Phase I Dose Escalation & Population PK (PopPK) Monte Carlo Simulator (`src/scientific/v116Engine.ts`, `src/components/PopPkPhase1Card.tsx`, `src/scientific/v114Engine.ts`, `ClinicalTrialsPreIndCard.tsx`)**:
+  - Added seeded `N=100` virtual-subject PopPK simulation with toggleable 15% CYP3A4/2D6 poor-metabolizer subgroup, `BOIN` vs `3+3` dose-escalation tables (`MABEL → RP2D`), 0–24h `P5/P50/P95` SVG exposure bands vs `IC90`, Companion Diagnostic (`CDx`) & PD biomarker plan, and automatic Section 6 inclusion in exported Pre-IND Markdown dossiers.
+- **Process Chemistry Scale-Up Route, PMI Green Metrics, CoG (`$/kg`) & CRO Synthesis RFQ Generator (`src/scientific/v116Engine.ts`, `src/components/ProcessChemRfqCard.tsx`, `MolecularExplorer.tsx`, `PredictionDashboard.tsx`, `DiscoveryAutopilotView.tsx`)**:
+  - Added 3–5 step scale-up synthesis planning with overall yield, Process Mass Intensity (`PMI`), commercial building-block availability, 1g CRO quote/lead time, 10kg GMP CoG range (`$/kg`), and 1-click CRO RFQ exports (Markdown & JSON).
+- **Global Cross-View Pin-to-Compare Drawer + Discovery Stage Presets & Quick Jump TOC (`src/components/PinCompareDrawer.tsx`, `App.tsx`, `PredictionDashboard.tsx`, `DiscoveryAutopilotView.tsx`)**:
+  - Added bottom-right floating Pin dock & modal comparison drawer (up to 4 molecules persisted in `localStorage`) comparing side-by-side 2D structures, metric winners, and 1-click Cloud Pipeline promotion, plus `Full Overview` / `Hit ID` / `Lead Opt` / `PCC / Pre-IND` stage presets and quick section jump TOCs.
+
+---
+
 ## [v1.15.0] — 2026-12-13 16:20 PST
 
 ### Added & Enhanced

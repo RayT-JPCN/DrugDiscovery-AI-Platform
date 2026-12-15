@@ -1,6 +1,6 @@
 import type { Locale } from '../i18n/types';
 
-export const APP_VERSION = 'v1.15.0';
+export const APP_VERSION = 'v1.19.0';
 
 export type ReleaseCategory = 'science' | 'targets' | 'platform' | 'ui';
 export type ChangeKind = 'added' | 'enhanced' | 'validated';
@@ -32,15 +32,324 @@ export const PRODUCT_NAV_LABEL: Record<Locale, string> = {
 
 export const VERSION_UP_NOTES: VersionReleaseNote[] = [
   {
+    version: 'v1.19.0',
+    date: '2026-12-14',
+    timestamp: '2026-12-14 18:15 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '最新版本 · 临床 DDI 与转运体实验室、CMC 盐型/共晶与 ICH Q1A 强制降解、Phase II 样本量与 eNPV 评估、科研目录快跳栏与可视化片段拼装器',
+      ja: '最新 · 臨床 DDI＆トランスポーターラボ、CMC 塩型・FaSSIF溶出・強制分解、Phase II 症例数・eNPV 評価、目次ナビゲーター＆ビジュアルフラグメントビルダー',
+      en: 'Latest · Clinical DDI & Transporter Lab, CMC Salt/Co-Crystal & ICH Q1A Forced Degradation, Phase II PoC Sample Size & PoS/eNPV Calculator, Sticky Section TOC & Visual Fragment Builder',
+    },
+    summary: {
+      zh: '面向临床 DDI 安全申报、固态 CMC 处方开发、Phase II 临床概念验证与商业估值以及全平台交互效率四大核心升级：新增「临床 DDI（药物-药物相互作用）与转运体风险实验室」，模拟五大 CYP 酶可逆抑制/时间依赖性失活 (TDI/MBI)/诱导、P-gp/BCRP/OATP1B1 转运体及 6 类经典合并用药（咪达唑仑、他汀、华法林、奥美拉唑 PPI、伊曲康唑、利福平）AUC 变化倍数与 FDA 临床试验触发判定；上线「CMC 盐型/共晶筛选、FaSSIF 食物效应溶出曲线与 ICH Q1A 强制降解实验室」，筛选 10 种药用反离子并警示亚硝胺/磺酸酯基因毒，绘制 pH 1.2–6.8 及空腹/餐后 45 分钟溶出曲线与 5 类强制降解热图；推出「Phase II PoC 样本量计算、生物标志物分层与项目 PoS / eNPV 评估器」，支持双臂 RCT / 单臂 Simon 切换及实时调节阳性率、检出力与峰值销售，输出入组/筛选人数、Phase I→NDA 瀑布及 Bear/Base/Bull 净现值，并自动同步至 Pre-IND 申报书；新增「长页面悬浮科研目录导航（支持 4 大分组与关键词搜索）」与「分子探索器可视化药化片段拼装器（4 大药化策略、Undo/Redo 与实时差值对比）」。',
+      ja: '臨床DDI評価・固体CMC・Phase II PoC/eNPV・UI操作性の4大アップグレードを実施：FDA基準の主要5種CYP（可逆/TDI/誘導）・P-gp/BCRP/OATP1B1・6種併用薬AUC倍率シミュレーター、10種カウンターイオン選定とpH/FaSSIF/FeSSIF溶出曲線・ICH Q1A強制分解マップ、バイオマーカー層別化対応のPhase II症例数計算＆Phase I→NDA PoSウォーターフォール・rNPV/eNPV評価（Pre-IND自動同期）、さらに長大画面向けの検索付きスティッキー目次ナビとUndo/Redo対応ビジュアルフラグメントビルダーを搭載しました。',
+      en: 'Delivered four major translational, CMC, commercial valuation, and UX upgrades: launched the Clinical DDI & Transporter Risk Simulator (5 CYPs with FDA R1/TDI-MBI/induction, P-gp/BCRP/OATP1B1 transporters, PPI gastric pH sensitivity, and 6 clinical co-medication AUC fold-change scenarios); added the CMC Salt/Co-Crystal Screening, FaSSIF/FeSSIF Dissolution & ICH Q1A Forced Degradation Lab (10 ranked counter-ions with ICH M7/nitrosamine alerts, biorelevant dissolution SVG profile, and 5-pathway stress vulnerability table); introduced the interactive Phase II PoC Sample Size, Biomarker Stratification & PoS/eNPV Calculator (Two-Arm RCT / Single-Arm Simon, live power/prevalence/sales sliders, Phase I→NDA PoS waterfall, Bear/Base/Bull rNPV, auto-synced into Pre-IND dossiers); and upgraded platform ergonomics with a collapsible Sticky Section TOC Navigator with keyword filtering plus a categorized Visual MedChem Fragment Builder with Undo/Redo and live property deltas.',
+    },
+    highlights: {
+      zh: [
+        '临床 DDI 与转运体风险实验室（ClinicalDdiLabCard）：评估五大 CYP 抑制/TDI/诱导、P-gp/BCRP/OATP1B1、PPI 抑酸剂吸收影响及 6 类合并用药 AUC 倍数矩阵。',
+        'CMC 盐型/共晶、FaSSIF 溶出与强制降解（SaltFormulationDegradationCard）：10 种药用反离子 ΔpKa 排序与 ICH M7 警示、pH 1.2–6.8/FaSSIF/FeSSIF 溶出 SVG 图及 ICH Q1A 降解评估。',
+        'Phase II PoC 样本量与 PoS/eNPV 计算器（Phase2TrialPosEnpvCard）：实时调节阳性率、CDx 灵敏度、检验效能与峰值销售，联动靶点遗传学输出 LOA 瀑布与 rNPV 情景估值，自动写入 Pre-IND。',
+        '悬浮分组科研目录（SectionTocNavigator）+ 可视化药化片段拼装器（VisualFragmentBuilderCard）：关键词秒跳长页面模块，点击挂载 12 种经典药化片段并支持 Undo/Redo 与实时 ΔMW/ΔLogS 对比。',
+      ],
+      ja: [
+        '臨床DDI＆トランスポーターラボ（ClinicalDdiLabCard）：5種CYP阻害/TDI/誘導、P-gp/BCRP/OATP1B1、PPI影響および6種併用薬AUC倍率を評価。',
+        'CMC塩型・溶出・強制分解（SaltFormulationDegradationCard）：10種反イオンΔpKa評価、FaSSIF/FeSSIF溶出曲線SVG、ICH Q1Aストレス分解マップを実装。',
+        'Phase II 症例数＆PoS/eNPV（Phase2TrialPosEnpvCard）：バイオマーカー陽性率・検出力スライダーで登録数/スクリーニング数・LOA・rNPVをリアルタイム算出。',
+        'スティッキー目次ナビ（SectionTocNavigator）＆ビジュアルフラグメントビルダー（VisualFragmentBuilderCard）：検索付きジャンプとUndo/Redo対応のクリック置換基付与を搭載。',
+      ],
+      en: [
+        'Clinical DDI & Transporter Lab (ClinicalDdiLabCard): FDA R1, TDI/MBI, PXR/AhR induction across 5 CYPs, P-gp/BCRP/OATP1B1 transporters, PPI pH sensitivity, and filterable 6-drug AUC fold-change matrix.',
+        'CMC Salt/Co-Crystal & Forced Degradation Lab (SaltFormulationDegradationCard): 10 ranked pharmaceutical counter-ions with ICH M7/nitrosamine alerts, pH/FaSSIF/FeSSIF dissolution SVG, and ICH Q1A degradation map.',
+        'Phase II PoC Sample Size & PoS/eNPV Calculator (Phase2TrialPosEnpvCard): Interactive RCT/Single-Arm sizing, CDx screen-fail calculation, genetics-calibrated Phase I→NDA PoS waterfall, and Bear/Base/Bull eNPV auto-synced to Pre-IND.',
+        'Sticky Section TOC Navigator & Visual Fragment Builder: 4-group searchable sticky outline for long dashboards plus 12 categorized click-to-attach MedChem fragments with Undo/Redo and live property deltas.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'Clinical DDI Lab',
+        text: {
+          zh: '新增五大 CYP（3A4/2D6/2C9/2C19/1A2）抑制/TDI/诱导、三大转运体（P-gp/BCRP/OATP1B1）及 6 类合并用药 AUC 变化倍数模拟。',
+          ja: '5種CYP阻害/TDI/誘導、3種トランスポーター、6種併用薬AUC倍率シミュレーターを追加。',
+          en: 'Added 5-CYP inhibition/TDI/induction, P-gp/BCRP/OATP1B1 transporter risk, and 6-drug clinical co-medication AUC fold-change matrix.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Solid-State CMC',
+        text: {
+          zh: '上线 10 种反离子盐型/共晶 ΔpKa 筛选、pH 1.2–6.8/FaSSIF/FeSSIF 45 分钟溶出曲线与 ICH Q1A 五路径强制降解热图。',
+          ja: '10種塩/共結晶ΔpKaスクリーニング、FaSSIF/FeSSIF溶出曲線、ICH Q1A強制分解マップを実装。',
+          en: 'Launched 10-counter-ion salt/co-crystal ΔpKa screening, biorelevant pH/FaSSIF/FeSSIF dissolution curve, and 5-stress ICH Q1A forced degradation map.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Phase II PoC & eNPV',
+        text: {
+          zh: '推出交互式 Phase II 生物标志物分层样本量、Phase I→NDA PoS 瀑布与 Bear/Base/Bull rNPV/eNPV 商业估值器，并同步写入 Pre-IND 申报书。',
+          ja: 'インタラクティブPhase II症例数計算・PoSウォーターフォール・rNPV/eNPV評価を追加しPre-INDへ自動同期。',
+          en: 'Added interactive Phase II biomarker-stratified sample size calculator, Phase I→NDA PoS waterfall, and Bear/Base/Bull eNPV valuation auto-synced to Pre-IND dossiers.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'Explorer & Navigation UX',
+        text: {
+          zh: '上线悬浮可搜索科研模块目录导航（SectionTocNavigator）与支持 Undo/Redo 及实时差值预览的分子可视化片段拼装器。',
+          ja: '検索付きスティッキー目次ナビとUndo/Redo・リアルタイム差分対応ビジュアルフラグメントビルダーを追加。',
+          en: 'Added collapsible searchable Sticky Section TOC Navigator for long dashboards and categorized Visual MedChem Fragment Builder with Undo/Redo and live deltas.',
+        },
+      },
+    ],
+    modules: [
+      'Clinical DDI & Transporters',
+      'Salt/Co-Crystal & ICH Q1A Degradation',
+      'Phase II PoC & PoS/eNPV',
+      'Sticky Section TOC & Visual Fragment Builder',
+    ],
+  },
+  {
+    version: 'v1.18.0',
+    date: '2026-12-14',
+    timestamp: '2026-12-14 16:05 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '共价弹头反应动力学实验室、靶点内源毒性与器官表达图谱、100 ns MD 动力学 3D 轨迹回放、投委会 6 页立项演示简报',
+      ja: '共有結合弾頭キネティクスラボ、オンターゲット毒性＆臓器発現アトラス、100 ns MD 3D 軌跡再生、6 スライド意思決定ブリーフィング',
+      en: 'Covalent Warhead Kinetics Lab, On-Target Safety & Organ Expression Atlas, 100 ns MD 3D Trajectory Playback & 6-Slide Executive Go/No-Go Briefing Deck',
+    },
+    summary: {
+      zh: '围绕共价/可逆共价抑制剂设计、靶点机制性内源毒性审计、100 ns 动态结合稳定性与投委会立项评审交付四大核心升级：新增「共价弹头反应动力学（k_inact / K_I）与可逆共价设计实验室」，定量计算非共价亲和力 K_I、共价失活速率 k_inact、二级效率 k_inact/K_I、GSH 半衰期与蛋白质组选择性，对比 6 类经典弹头并绘制 0–48h 靶点占有率曲线，支持在分子探索器中一键替换弹头至母核；推出「靶点内源毒性、8 大人体器官表达图谱与人类遗传学证据」模块，整合 GTEx 风格器官表达热力条、gnomAD LoF 约束 (pLI)、GWAS 因果分级与机制性临床不良反应监测方案，并自动写入 Pre-IND 申报书第 8 节；在 3D 分子对接工作室上线「100 ns 分子动力学（MD）结合稳定性模拟与 3D 轨迹回放」，支持 Play/Pause 与 0–100 ns 时间轴拖动实时驱动配体热运动与口袋呼吸，并输出 RMSD 演化曲线、MM-GBSA 结合自由能及残基存续率；全新上线「6 页投委会 / Pre-IND 立项汇报简报弹窗」，一键汇总全平台核心干实验数据并支持导出 Markdown 与打印/存为 PDF。',
+      ja: '共有結合弾頭キネティクス、オンターゲット安全性・ヒト臓器発現アトラス、100 ns MD 3D 軌跡再生、および 6 スライド意思決定ブリーフィングの 4 大機能を追加：6 種弾頭の k_inact/K_I・GSH 半減期・0–48h 標的占有率曲線＆ワンクリック弾頭置換、主要 8 臓器発現ヒートバーと gnomAD pLI/GWAS 因果証拠（Pre-IND 第 8 節へ自動同期）、3D ドッキング上での 0–100 ns MD 再生・RMSD 曲線・残基相互作用持続率、そして全ドライラボ指標を 6 スライドに集約して Markdown 出力・PDF 印刷できる意思決定デッキを実装しました。',
+      en: 'Delivered four major upgrades spanning covalent kinetics, target-mechanism safety, molecular dynamics stability, and executive decision briefings: launched the Covalent Warhead Kinetics (k_inact / K_I) & Reversible-Covalent Lab (evaluating 6 clinical warheads, GSH t½, proteome selectivity, 0–48h target occupancy with protein turnover, and 1-click warhead swapping in Molecular Explorer); added the On-Target Safety, 8-Organ Expression Atlas & Human Genetic Evidence module (GTEx-style organ heatbars, gnomAD pLI, GWAS causal tiering, clinical AE monitoring plan, and automatic sync to Pre-IND Section 8); integrated 100 ns Molecular Dynamics (MD) Stability & Interactive 3D Trajectory Playback directly into 3D Docking (Play/Pause/Scrub 0–100 ns with ligand thermal motion, pocket breathing, RMSD curve, MM-GBSA ΔG, and residue occupancy bars); and built a 6-Slide Executive Go/No-Go Briefing Deck modal aggregating all dry-lab stages with Markdown export and Print/Save PDF support.',
+    },
+    highlights: {
+      zh: [
+        '共价弹头反应动力学实验室（CovalentWarheadLabCard）：量化 K_I、k_inact、k_inact/K_I、GSH 半衰期与选择性评分，对比 6 类共价/可逆共价弹头，绘制 0–48h 靶点占有率曲线并支持一键弹头替换。',
+        '靶点内源毒性与器官表达图谱（OnTargetSafetyCard）：可视化 8 大人体器官表达热力条、gnomAD pLI 与 GWAS 遗传因果分级、机制性不良反应监测表，自动写入 Pre-IND 第 8 节。',
+        '100 ns 分子动力学（MD）3D 轨迹回放（MolecularDocking3DView）：Play/Pause 与 0–100 ns 进度条联动 3D 配体热运动与口袋呼吸，实时绘制 RMSD (Å) 曲线与残基相互作用存续率。',
+        '投委会 6 页立项演示简报（ExecutiveBriefingDeckModal）：跨预测分析与 AI 自动发现一键唤起 6 页全屏决策演示卡，支持键盘翻页、导出 Markdown 与打印/存为 PDF。',
+      ],
+      ja: [
+        '共有結合弾頭キネティクスラボ（CovalentWarheadLabCard）：K_I・k_inact・k_inact/K_I・GSH 半減期を定量化し、6 種弾頭比較、0–48h 占有率曲線、ワンクリック弾頭置換に対応。',
+        'オンターゲット安全性＆8 臓器発現アトラス（OnTargetSafetyCard）：臓器別発現ヒートバー、gnomAD pLI、GWAS 因果証拠と臨床モニタリング計画を Pre-IND 第 8 節へ自動同期。',
+        '100 ns MD 安定性＆3D 軌跡再生（MolecularDocking3DView）：0–100 ns スライダー＆再生で 3D 揺らぎを可視化し、RMSD 曲線・MM-GBSA ΔG・残基占有率を表示。',
+        '6 スライド意思決定ブリーフィング（ExecutiveBriefingDeckModal）：全解析結果を 6 スライドに自動集約し、Markdown 出力と PDF 印刷をサポート。',
+      ],
+      en: [
+        'Covalent Warhead Kinetics Lab (CovalentWarheadLabCard): quantifies K_I, k_inact, k_inact/K_I, GSH t½, and selectivity across 6 warheads with 0–48h turnover occupancy curves and 1-click scaffold warhead swapping.',
+        'On-Target Safety & Organ Expression Atlas (OnTargetSafetyCard): profiles 8 human organs, gnomAD pLI, GWAS causal genetics, and mechanism AE monitoring plans, auto-synced to Pre-IND Section 8.',
+        '100 ns MD Stability & 3D Trajectory Playback (MolecularDocking3DView): Play/Pause/Scrub 0–100 ns trajectory animating 3D ligand motion and pocket breathing with RMSD curve, MM-GBSA ΔG, and residue occupancy.',
+        '6-Slide Executive Go/No-Go Briefing Deck (ExecutiveBriefingDeckModal): 1-click boardroom presentation synthesizing target genetics, FTO, safety, BCS/Process CMC, PopPK/IND Gantt, and Go/No-Go verdict with Markdown & PDF export.',
+      ],
+    },
+    modules: ['Covalent Warhead Lab', 'On-Target Safety Atlas', '100 ns MD 3D Trajectory', 'Executive Briefing Deck'],
+    changes: [
+      {
+        kind: 'added',
+        module: 'Covalent Warhead Lab',
+        text: {
+          zh: '新增 CovalentWarheadLabCard 与 evaluateCovalentWarheadKinetics / swapWarheadInSmiles 引擎，支持 6 类共价/可逆共价弹头反应性动力学分析与一键母核弹头替换。',
+          ja: 'CovalentWarheadLabCard および共有結合弾頭キネティクス／置換エンジンを追加。',
+          en: 'Added CovalentWarheadLabCard with k_inact/K_I kinetics, 0–48h occupancy curves, and 1-click warhead swapping.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'On-Target Safety Atlas',
+        text: {
+          zh: '新增 OnTargetSafetyCard 与 evaluateOnTargetSafetyProfile，整合 8 大器官表达热力条、gnomAD pLI 与 GWAS 证据并自动写入 Pre-IND 第 8 节。',
+          ja: 'OnTargetSafetyCard を追加し、8 臓器発現・pLI・GWAS 根拠を Pre-IND 第 8 節へ自動連携。',
+          en: 'Added OnTargetSafetyCard profiling 8-organ expression, gnomAD pLI, GWAS tiering, and Pre-IND Section 8 sync.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: '100 ns MD 3D Trajectory',
+        text: {
+          zh: '升级 MolecularDocking3DView，新增 0–100 ns 分子动力学轨迹回放、3D 配体热运动/口袋呼吸联动、RMSD 曲线与残基相互作用存续率。',
+          ja: 'MolecularDocking3DView に 0–100 ns MD 軌跡再生、RMSD 曲線、残基持続率を追加。',
+          en: 'Upgraded MolecularDocking3DView with interactive 0–100 ns MD trajectory playback, RMSD curve, and residue occupancy bars.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Executive Briefing Deck',
+        text: {
+          zh: '新增 6 页全屏 ExecutiveBriefingDeckModal，支持从预测分析与 AI 自动发现一键开启立项汇报演示并导出 Markdown / PDF。',
+          ja: '6 スライド形式の ExecutiveBriefingDeckModal を追加し、Markdown 出力・PDF 印刷に対応。',
+          en: 'Added 6-slide ExecutiveBriefingDeckModal accessible from Predictions and AI Discovery with Markdown and Print/PDF export.',
+        },
+      },
+    ],
+  },
+  {
+    version: 'v1.17.0',
+    date: '2026-12-14',
+    timestamp: '2026-12-14 05:35 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '手性立体化学与阻转异构分析、IND 28 天 GLP 毒理与甘特图预算、2D 原子点击画板 / 3D 双配体叠合与药效团球体、百级分子 vHTS 筛选漏斗与化学空间地图',
+      ja: '立体化学・キラル＆アトロプ異性体解析、IND 28 日 GLP 毒性＆ガント予算、2D 原子クリック編集＆3D 二重リガンド重畳/ファーマコフォア、vHTS ファネル＆ケミカルスペース図',
+      en: 'Stereochemistry & Atropisomer Lab, IND 28-Day GLP Tox & Gantt Planner, 2D Atom Click-Editor + 3D Dual-Ligand Overlay/Pharmacophores & Batch vHTS Funnel + Chemical Space Map',
+    },
+    summary: {
+      zh: '面向成药性手性合规、IND 申报立项预算、所见即所得的 2D/3D 结构改构与早研百级虚拟筛选推出四大核心升级：新增「手性立体化学审计与对映体 (R/S) / 阻转异构分析器」，自动识别已指定/未指定手性中心、E/Z 异构与受阻联芳基阻转能垒分级，预测优映体活性比、体内手性翻转风险并对比单一对映体 vs 外消旋体 vs 非手性改构策略；推出「临床前 IND 28 天 GLP 毒理与关键路径甘特图预算规划器」，预测大鼠与非啮齿类 NOAEL 及 FDA HED 安全倍数，评估 Ames/光毒/DILI/hERG/骨髓抑制五维毒理风险并自动生成 12–18 个月关键路径甘特图与预算（同步写入 Pre-IND 申报书第 7 节）；将分子探索器 2D 结构画布升级为「交互式原子点击编辑画板」（直接点击任意原子替换元素、嫁接基团或删除端基原子并支持撤销），同步在 3D 分子对接工作室上线「双配体 3D 叠合 + 药效团特征球体 (HBD/HBA/芳环/疏水)」与实时 RMSD/重合率遥测；在研究工作台新增「百级分子 vHTS 虚拟筛选漏斗与 2D 化学空间骨架聚类散点图」，支持内置 120 分子六大母核库或最多 300 条自定义 SMILES 逐级过滤，一键导入工作台或加入全局 Pin 对比。',
+      ja: '立体化学キラル評価・IND 申請 GLP 毒性＆予算・対話型 2D/3D 構造編集・大規模 vHTS スクリーニングの 4 大機能を追加：立体中心・E/Z・軸不斉回転障壁と単一エナンチオマー戦略を解析する「立体化学ラボ」、ラット/非げっ歯類 28 日 NOAEL・5 臓器毒性マトリクス・12–18 ヶ月 IND ガント＆予算を自動生成し Pre-IND 第 7 節へ同期する「IND GLP 毒性＆ガント計画」、2D 構造の任意原子クリック改変ツールバー＆3D ドッキング二重リガンド重畳/ファーマコフォア球体、さらに 120 化合物基準庫（最大 300 独自 SMILES）を 5 段階選別して 2D ケミカルスペース図を描画する「vHTS ファネル」を実装しました。',
+      en: 'Delivered four medicinal chemistry, IND toxicology, interactive 2D/3D editing, and virtual screening upgrades: launched the Stereochemistry, Chiral Switch & Atropisomer Lab (auditing chiral centers, E/Z bonds, biaryl rotational barriers, Eudysmic Ratio, in vivo racemization risk, and Single Enantiomer vs Racemate vs Achiral strategies); built the IND-Enabling 28-Day GLP Toxicology, Critical-Path Gantt & Budget Planner (predicting Rat & Non-Rodent NOAEL, FDA HED safety margin, 5-endpoint organ hazards, and a 12–18 month schedule & $K budget auto-synced into Pre-IND Section 7); added a Clickable 2D Atom Editor in Molecular Explorer plus 3D Dual-Ligand Ghost Overlay & Pharmacophore Feature Spheres with live RMSD/Overlap HUD in 3D Docking; and built a 5-stage Batch Virtual HTS Funnel & 2D Chemical Space Scaffold Map (120-compound curated library or up to 300 custom SMILES) with 1-click Workspace import and Pin-to-Compare.',
+    },
+    highlights: {
+      zh: [
+        '手性立体化学与阻转异构分析器（StereochemistryLabCard）：检测手性中心、潜手性位点、E/Z 异构与受阻联芳基阻转分级（Class 1/2/3），输出优映体活性比、体内消旋风险及 Chiral Switch 三策略对比。',
+        'IND 28 天 GLP 毒理与 PCC → IND 关键路径甘特图（IndGlpToxGanttCard）：预测大鼠/比格犬或食蟹猴 NOAEL、HED 首剂安全倍数、Ames/光毒/DILI/hERG/骨髓抑制矩阵与分阶段预算（$K），并自动写入 Pre-IND 申报书第 7 节。',
+        '2D 原子点击改构画板 + 3D 双配体叠合与药效团球体（Molecule2DViewer / MolecularExplorer / MolecularDocking3DView）：支持点击任意原子替换元素（C/N/O/F/Cl/S）、嫁接常用基团或删除端基原子；3D 对接支持双配体半透明叠合、HBD/HBA/芳环/疏水球体及 RMSD/重合率遥测。',
+        '百级分子 vHTS 虚拟筛选漏斗与 2D 化学空间聚类图（VhtsFunnelCard）：内置 120 分子六大母核库并支持粘贴最多 300 条自定义 SMILES，5 级漏斗过滤后绘制 PC1/PC2 化学空间骨架散点图，支持一键导入工作台或 Pin 对比。',
+      ],
+      ja: [
+        '立体化学・キラル＆アトロプ異性体ラボ（StereochemistryLabCard）：キラル中心・E/Z・軸不斉障壁を検出し、Eudysmic Ratio・ラセミ化リスク・Chiral Switch 3 戦略を比較。',
+        'IND 28 日 GLP 毒性＆ガント計画（IndGlpToxGanttCard）：ラット/非げっ歯類 NOAEL、HED 安全マージン、5 臓器毒性マトリクス、12–18 ヶ月日程＆予算 ($K) を算出し Pre-IND 第 7 節へ自動連携。',
+        '2D 原子クリック改変＆3D 二重リガンド重畳・ファーマコフォア球体：2D 構造上で直接原子置換/置換基付加/末端削除を実行し、3D ドッキング上で比較リガンド重畳と RMSD・一致率を可視化。',
+        'vHTS 仮想スクリーニングファネル＆2D ケミカルスペース図（VhtsFunnelCard）：120 化合物基準庫（または独自最大 300 件）を 5 段階選別し、骨格クラスタ別 Top ヒットをワンクリック導入・Pin 比較。',
+      ],
+      en: [
+        'Stereochemistry, Chiral Switch & Atropisomer Lab (StereochemistryLabCard): audits tetrahedral stereocenters, E/Z double bonds, Class 1–3 atropisomer barriers, Eudysmic Ratio, racemization risk, and 3 chiral development strategies.',
+        'IND-Enabling 28-Day GLP Tox & Critical-Path Gantt Planner (IndGlpToxGanttCard): models Rat & Non-Rodent NOAEL, FDA HED safety margin, 5 organ-toxicity endpoints, and an itemized 12–18 month PCC → IND Gantt schedule & budget auto-synced to Pre-IND Section 7.',
+        'Interactive 2D Atom Click-Editor + 3D Dual-Ligand Overlay & Pharmacophore Spheres: click any atom on the 2D canvas to swap elements, attach substituents, or delete leaf atoms; superimpose a second docked conformer and toggle 3D HBD/HBA/Aromatic/Hydrophobic spheres with live RMSD and overlap metrics.',
+        'Batch vHTS Screening Funnel & 2D Chemical Space Scaffold Map (VhtsFunnelCard): screens 120 curated 6-scaffold compounds (or up to 300 pasted SMILES) through a 5-stage funnel, plots an interactive PC1/PC2 cluster map, and offers 1-click Workspace import and Pin-to-Compare.',
+      ],
+    },
+    modules: ['Stereochemistry Lab', 'IND GLP Tox & Gantt', '2D Atom Editor & 3D Overlay', 'vHTS Funnel & ChemSpace'],
+    changes: [
+      {
+        kind: 'added',
+        module: 'Stereochemistry Lab',
+        text: {
+          zh: '新增 StereochemistryLabCard 与 analyzeStereochemistry 引擎，实现手性中心审计、阻转异构分级、优映体比估算与 Chiral Switch 策略对比。',
+          ja: 'StereochemistryLabCard と analyzeStereochemistry を追加し、キラル中心監査・アトロプ異性体分類・Chiral Switch 戦略比較を実装。',
+          en: 'Added StereochemistryLabCard and analyzeStereochemistry for chiral center auditing, atropisomer classification, and Chiral Switch strategy comparison.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'IND GLP Tox & Gantt',
+        text: {
+          zh: '新增 IndGlpToxGanttCard 与 simulateIndGlpToxAndGantt 引擎，提供 28 天 GLP 毒理 NOAEL、五维器官毒性矩阵与 PCC → IND 甘特图预算，并自动写入 Pre-IND 第 7 节。',
+          ja: 'IndGlpToxGanttCard と simulateIndGlpToxAndGantt を追加し、28 日 GLP NOAEL・5 臓器毒性・PCC→IND ガント予算を Pre-IND 第 7 節へ統合。',
+          en: 'Added IndGlpToxGanttCard and simulateIndGlpToxAndGantt for 28-day GLP NOAEL, 5-endpoint organ hazards, PCC-to-IND Gantt budgeting, and Pre-IND Section 7 sync.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: '2D Atom Editor & 3D Overlay',
+        text: {
+          zh: '升级 Molecule2DViewer、MolecularExplorer 与 MolecularDocking3DView，新增 2D 原子点击改构画板、3D 双配体半透明叠合、药效团球体与 RMSD/重合率遥测。',
+          ja: 'Molecule2DViewer・MolecularExplorer・MolecularDocking3DView を拡張し、2D 原子クリック改変、3D 二重リガンド重畳、ファーマコフォア球体、RMSD 指標を追加。',
+          en: 'Upgraded Molecule2DViewer, MolecularExplorer, and MolecularDocking3DView with clickable 2D atom mutations, 3D dual-ligand overlay, pharmacophore spheres, and alignment telemetry.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'vHTS Funnel & ChemSpace',
+        text: {
+          zh: '在研究工作台新增 VhtsFunnelCard，支持 120 分子基准库及 ≤300 自定义 SMILES 的 5 级筛选漏斗、2D 化学空间聚类图与一键导入/Pin 对比。',
+          ja: 'ワークスペースに VhtsFunnelCard を追加し、120 化合物基準庫および最大 300 独自 SMILES の 5 段階選別、2D ケミカルスペース図、ワンクリック導入・Pin 比較を実現。',
+          en: 'Added VhtsFunnelCard to ResearchWorkspace for 5-stage vHTS screening (120 curated or up to 300 custom SMILES), interactive 2D chemical-space cluster mapping, and 1-click import/pin.',
+        },
+      },
+    ],
+  },
+  {
+    version: 'v1.16.0',
+    date: '2026-12-13',
+    timestamp: '2026-12-13 18:05 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '实时 PubChem FTO 专利撞库扫描、Phase I 群体药代 (PopPK) 剂量爬坡模拟、工艺放大/PMI/CRO 合成报价单及跨页面对比抽屉',
+      ja: 'PubChem リアルタイム FTO 特許衝突スキャン・Phase I 集団薬物動態 (PopPK) 用量漸増・プロセス化学 PMI/CRO RFQ・グローバル比較ドロワー',
+      en: 'Live PubChem FTO Patent Scanner, Phase I PopPK Monte Carlo Dose Escalation, Process Chem PMI/CRO RFQ & Global Pin-to-Compare Drawer',
+    },
+    summary: {
+      zh: '围绕专利新颖性核查、I 期临床剂量爬坡与伴随诊断、工艺化学放大/外包合成落地及长页面信息减负推出四大核心升级：新增后端受限白名单代理 POST /api/external/fto-scan 与「实时专利新颖性与 FTO 撞库扫描器」，直连 PubChem 2D 相似检索并按 Tanimoto 划分为绿灯/近邻/高撞库三档，支持一键「去撞库骨架跃迁」替代；推出「Phase I 临床剂量爬坡与群体药代 (PopPK) 蒙特卡洛模拟器」，模拟 N=100 虚拟受试者（可选 15% CYP 慢代谢亚群）在 BOIN / 3+3 设计下的 P5/P50/P95 暴露置信带、5 队列 IC90 覆盖率与 DLT 风险、自动推荐 RP2D 及伴随诊断入组方案（同步写入 Pre-IND 申报书第 6 节）；上线「工艺化学放大路线、绿色化学 PMI 与 CRO 合成报价单 (RFQ) 生成器」，输出 3–5 步放大路线、总收率、PMI 指标、1g 交付与 10kg GMP 成本区间，一键导出标准 CRO 询价单（Markdown / JSON）；推出全局右下角「Pin 跨页并排对比抽屉（最多 4 分子）」以及「按研发阶段聚焦预设（全览 / Hit / Lead / PCC）与章节快速跳转目录」。',
+      ja: '特許 FTO 検証・Phase I 臨床用量漸増＆PopPK・プロセス化学/CRO 見積り・ワークスペース UX 改善の 4 大機能を実装：PubChem 2D 類似検索プロキシ（POST /api/external/fto-scan）とワンクリック骨格ホッピング回避提案、N=100 仮想被験者（CYP 遅延代謝サブグループ切替・BOIN/3+3・P5/P50/P95 暴露バンド・RP2D・CDx 計画、Pre-IND 第 6 節自動出力）、3–5 工程スケールアップ合成ルート＆PMI 指標＆1g/10kg GMP 原価＆CRO 見積依頼書（MD/JSON）、および全ページ共通の「Pin 並列比較ドロワー（最大 4 分子）」とステージ別プリセット/セクションジャンプ目次を追加しました。',
+      en: 'Delivered four translational IP, Phase I clinical, process CMC, and workspace UX upgrades: launched a rate-limited PubChem 2D similarity proxy (POST /api/external/fto-scan) and Live FTO Patent Collision Scanner with GREEN_LIGHT/NEAR_NEIGHBOR/HIGH_COLLISION classification plus 1-click De-Collision Scaffold Hops; built a Phase I Dose Escalation (BOIN / 3+3) & PopPK Monte Carlo Simulator (N=100 virtual patients, toggleable 15% CYP poor metabolizers, P5/P50/P95 SVG exposure bands, auto-selected RP2D, and CDx/PD biomarker plan auto-synced into Pre-IND Section 6); added a Process Chemistry Scale-Up Route, PMI Green Metrics, 10kg GMP CoG ($/kg) & CRO Synthesis RFQ Generator (.md/.json export); and introduced a global Pin-to-Compare Drawer (up to 4 molecules with 2D diffs & metric winners) plus Discovery Stage Presets (Full/Hit/Lead/PCC) and Quick Section Jump TOC.',
+    },
+    highlights: {
+      zh: [
+        '实时专利新颖性与 FTO 撞库扫描器（POST /api/external/fto-scan / FtoPatentScannerCard）：通过 HTTPS 白名单代理调用 PubChem 2D 相似检索（异常时自动回退内置已上市药库），分级预警撞库风险并一键切换去撞库骨架跃迁结构。',
+        'Phase I 临床剂量爬坡与群体药代 (PopPK) 蒙特卡洛模拟器（PopPkPhase1Card）：支持 BOIN / 3+3 设计与 15% CYP3A4/2D6 慢代谢亚群开关，绘制 0–24h P5/P50/P95 暴露置信带与 IC90 线，自动推演 5 队列 RP2D 与伴随诊断策略，并写入 Pre-IND 申报书第 6 节。',
+        '工艺化学放大路线、PMI 绿色指标与 CRO 合成询价单生成器（ProcessChemRfqCard）：评估 3–5 步放大反应、总收率、PMI、1g 交付报价与 10kg GMP 成本区间，一键预览并下载标准 CRO RFQ（Markdown / JSON）。',
+        '全局跨页面 Pin 对比抽屉与阶段聚焦导航（PinCompareDrawer / PredictionDashboard / DiscoveryAutopilotView）：支持在分子探索、性质预测、AI 自动发现中一键 Pin 最多 4 个分子，随时打开并排 2D 与多维指标对比抽屉并推入云端管线；新增 Hit / Lead / PCC 阶段预设与章节快速跳转目录。',
+      ],
+      ja: [
+        'PubChem リアルタイム FTO 特許衝突スキャン（FtoPatentScannerCard）：類似度閾値で既知化合物をスキャンし、衝突回避の骨格ホッピング代替案をワンクリック適用。',
+        'Phase I 用量漸増＆PopPK モンテカルロシミュレーター（PopPkPhase1Card）：BOIN/3+3 設計・CYP 遅延代謝サブグループ・P5–P95 暴露バンド・RP2D・CDx 戦略を解析し Pre-IND 第 6 節へ自動連携。',
+        'プロセス化学ルート・PMI・CRO 見積依頼書（ProcessChemRfqCard）：3–5 工程収率、PMI、1g CRO 見積、10kg GMP コストを算出し Markdown/JSON RFQ を即時出力。',
+        'グローバル Pin 並列比較ドロワー＆ステージプリセット（PinCompareDrawer）：最大 4 分子を横断ピン留めして 2D 構造と指標を比較し、Hit/Lead/PCC ステージ切替と目次ジャンプで長大画面を整理。',
+      ],
+      en: [
+        'Live PubChem FTO Patent Collision Scanner (POST /api/external/fto-scan, FtoPatentScannerCard): queries allowlisted PubChem 2D similarity with graceful fallback, classifies patent collision tiers, and offers 1-click De-Collision Scaffold Hops.',
+        'Phase I Dose Escalation & PopPK Monte Carlo Simulator (PopPkPhase1Card): simulates N=100 virtual subjects across BOIN vs 3+3 designs and 15% CYP PM subgroups, plots 0–24h P5/P50/P95 exposure bands vs IC90, selects RP2D + CDx plan, and enriches Pre-IND Section 6.',
+        'Process Chemistry Scale-Up Route, PMI Green Metrics & CRO RFQ Generator (ProcessChemRfqCard): generates 3–5 step scale-up chemistry, overall yield, PMI, 1g CRO quote, 10kg GMP CoG ($/kg), and 1-click Markdown/JSON CRO RFQs.',
+        'Global Pin-to-Compare Drawer & Stage-Focused Navigation (PinCompareDrawer, PredictionDashboard, DiscoveryAutopilotView): pin up to 4 molecules across views for side-by-side 2D/metric comparison and pipeline promotion, plus Full/Hit/Lead/PCC stage presets and quick jump TOCs.',
+      ],
+    },
+    modules: ['Live FTO Patent Scanner', 'Phase I PopPK Simulator', 'Process Chem & CRO RFQ', 'Pin-to-Compare & Stage Focus'],
+    changes: [
+      {
+        kind: 'added',
+        module: 'Live FTO Patent Scanner',
+        text: {
+          zh: '新增 POST /api/external/fto-scan 白名单代理与 FtoPatentScannerCard，实现 PubChem 2D 撞库分级扫描与一键去撞库骨架跃迁。',
+          ja: 'POST /api/external/fto-scan プロキシと FtoPatentScannerCard を追加し、PubChem 2D 衝突スキャンと骨格ホッピング回避を実現。',
+          en: 'Added hardened POST /api/external/fto-scan proxy and FtoPatentScannerCard for live PubChem 2D FTO scanning and 1-click scaffold hops.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Phase I PopPK Simulator',
+        text: {
+          zh: '新增 PopPkPhase1Card（BOIN/3+3、CYP 慢代谢开关、P5–P95 暴露带、5 队列 RP2D 与 CDx 计划），并自动写入 Pre-IND 申报书第 6 节。',
+          ja: 'PopPkPhase1Card（BOIN/3+3、CYP PM 切替、P5–P95 バンド、RP2D、CDx）を追加し Pre-IND 第 6 節へ自動反映。',
+          en: 'Added PopPkPhase1Card (BOIN/3+3, CYP PM toggle, P5–P95 bands, 5-cohort RP2D & CDx plan) with automatic Pre-IND Section 6 export.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Process Chem & CRO RFQ',
+        text: {
+          zh: '新增 ProcessChemRfqCard，提供 3–5 步工艺放大路线、PMI 绿色指标、10kg GMP 成本评估及 Markdown/JSON CRO 合成询价单导出。',
+          ja: 'ProcessChemRfqCard を追加し、スケールアップ工程・PMI・10kg GMP 原価と Markdown/JSON 形式の CRO RFQ 出力に対応。',
+          en: 'Added ProcessChemRfqCard with 3–5 step scale-up routes, PMI green metrics, 10kg GMP CoG estimation, and Markdown/JSON CRO RFQ exports.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'Pin-to-Compare & Stage Focus',
+        text: {
+          zh: '新增全局 PinCompareDrawer 跨页 4 分子并排对比抽屉，并在预测仪表板与 AI 自动发现页加入阶段聚焦预设（Hit/Lead/PCC）与章节快速跳转目录。',
+          ja: 'グローバル PinCompareDrawer（最大 4 分子並列比較）と、予測/AI 発見画面のステージプリセット＆目次ジャンプナビを追加。',
+          en: 'Added global PinCompareDrawer (up to 4 pinned molecules) alongside Hit/Lead/PCC stage presets and quick section jump TOCs.',
+        },
+      },
+    ],
+  },
+  {
     version: 'v1.15.0',
     date: '2026-12-13',
     timestamp: '2026-12-13 16:20 PST',
     releaseType: 'Minor',
     category: 'science',
     tag: {
-      zh: '最新版本 · 交互式 SAR 基团即时改构、耐药突变与近缘亚型实验室、BCS/CMC 制剂处方引擎及云端研发管线协作空间',
-      ja: '最新 · インタラクティブ SAR 改変ワークベンチ・臨床耐性変異＆パラログ選択性・BCS/CMC 製剤処方・クラウドパイプラインボード',
-      en: 'Latest · Interactive SAR R-Group Workbench, Resistance & Paralog Lab, BCS/CMC Formulation Advisor & Cloud Program Pipeline Board',
+      zh: '交互式 SAR 基团即时改构、耐药突变与近缘亚型实验室、BCS/CMC 制剂处方引擎及云端研发管线协作空间',
+      ja: 'インタラクティブ SAR 改変ワークベンチ・臨床耐性変異＆パラログ選択性・BCS/CMC 製剤処方・クラウドパイプラインボード',
+      en: 'Interactive SAR R-Group Workbench, Resistance & Paralog Lab, BCS/CMC Formulation Advisor & Cloud Program Pipeline Board',
     },
     summary: {
       zh: '围绕药物化学改构、耐药克服、药学制剂落地与跨设备团队研发协同推出四大核心升级：在分子探索器上线「交互式 SAR 基团即时改构工作台」（8 类经典药物化学转换，一键并排对比 2D 结构与 ΔMPO / ΔhERG / ΔLogS / ΔLogD7.4 / ΔFIH 剂量变化），并在多轮自主进化中支持任意轮次（R1/R2/R3）一键采纳；推出「临床耐药突变扫描与近缘亚型选择性实验室」，量化 Gatekeeper / Solvent-Front 突变的 ΔΔG 与 IC50 耐药倍数及同源亚型选择性窗口；上线「BCS 生物药剂学分类与 CMC 制剂处方策略引擎」，模拟 FaSSIF 空腹 vs FeSSIF 餐后肠液溶出曲线并基于 ΔpKa ≥ 2 推荐成盐/共晶配体与 ASD 增溶处方（同步写入 Pre-IND 申报书）；新增 Firestore 云端同步的「研发管线协作空间与 Go / Hold / Kill 决策看板」，支持 Hit → Lead → PCC → Pre-IND 阶段推进、评审备注与同系列 SAR 决策对比矩阵。',

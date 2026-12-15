@@ -7,6 +7,14 @@ import { PredictionDashboard } from './components/PredictionDashboard';
 import { ResearchReportView } from './components/ResearchReportView';
 import { APP_VERSION } from './data/versionNotes';
 import { V112_COPY } from './i18n/v112Translations';
+import { PinCompareDrawer } from './components/PinCompareDrawer';
+import { ExecutiveBriefingDeckModal } from './components/ExecutiveBriefingDeckModal';
+import {
+  addPinnedMolecule,
+  loadPinnedMolecules,
+  savePinnedMolecules,
+  type PinnedMoleculeItem,
+} from './scientific/v116Engine';
 
 // Route-level code splitting for Three.js 3D Docking & secondary operational consoles
 const MolecularDocking3DView = lazy(() =>
@@ -106,6 +114,7 @@ import { getDefaultResearchGoal } from './i18n/localizedDatasets';
 import type { TranslationDictionary } from './i18n/translations';
 import type {
   AgentExecutionLog,
+  CandidateEvaluation,
   CandidateInputItem,
   GeminiResearchReport,
   NavigationTab,
@@ -302,6 +311,16 @@ export default function App() {
   const [activeCloudDocId, setActiveCloudDocId] = useState<string | null>(null);
   const [isSavingRun, setIsSavingRun] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [pinnedMolecules, setPinnedMolecules] = useState<PinnedMoleculeItem[]>(() =>
+    loadPinnedMolecules()
+  );
+  const [isCompareDrawerOpen, setIsCompareDrawerOpen] = useState(false);
+  const [briefingDeckPayload, setBriefingDeckPayload] = useState<{
+    evaluation: CandidateEvaluation;
+    target: ProteinTarget;
+    diseaseQuery?: string;
+    totalCandidates?: number;
+  } | null>(null);
 
   // Workflow, Report & Interactive Scientific Agent Chat State
   const [isRunningWorkflow, setIsRunningWorkflow] = useState(false);
@@ -1185,6 +1204,36 @@ export default function App() {
     executeWorkflow(selectedTarget, candidates, tasks);
   };
 
+  const handlePinMolecule = useCallback(
+    (payload: { name: string; smiles: string; sourceLabel: string; targetSymbol: string }) => {
+      setPinnedMolecules((prev) => {
+        const next = addPinnedMolecule(prev, payload);
+        savePinnedMolecules(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleRemovePinned = useCallback((id: string) => {
+    setPinnedMolecules((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      savePinnedMolecules(next);
+      return next;
+    });
+  }, []);
+
+  const handleClearPinned = useCallback(() => {
+    setPinnedMolecules([]);
+    savePinnedMolecules([]);
+    setIsCompareDrawerOpen(false);
+  }, []);
+
+  const pinnedSmilesSet = useMemo(
+    () => new Set(pinnedMolecules.map((item) => item.smiles)),
+    [pinnedMolecules]
+  );
+
   const explorerInitialName = explorerTarget.isDefault
     ? locale === 'ja'
       ? 'Aspirin (アスピリン)'
@@ -1246,6 +1295,8 @@ export default function App() {
             currentRun={localizedRun}
             onNavigateTab={setActiveTab}
             onInspectMolecule={handleInspectMolecule}
+            onPinMolecule={handlePinMolecule}
+            pinnedSmilesSet={pinnedSmilesSet}
           />
         )}
 
@@ -1258,6 +1309,9 @@ export default function App() {
                 await handlePromoteToPipeline(payload);
                 setActiveTab('history');
               }}
+              onPinMolecule={handlePinMolecule}
+              pinnedSmilesSet={pinnedSmilesSet}
+              onOpenBriefingDeck={(payload) => setBriefingDeckPayload(payload)}
             />
           </Suspense>
         )}
@@ -1269,6 +1323,8 @@ export default function App() {
             initialName={explorerInitialName}
             activeTarget={selectedTarget}
             onAddToWorkspace={handleAddCandidate}
+            onPinMolecule={handlePinMolecule}
+            pinnedSmilesSet={pinnedSmilesSet}
           />
         )}
 
@@ -1282,6 +1338,16 @@ export default function App() {
             onUpdateWetLabMeasurements={handleUpdateWetLabMeasurements}
             onInspectMolecule={handleInspectMolecule}
             onAddCandidate={handleAddCandidate}
+            onPinMolecule={handlePinMolecule}
+            pinnedSmilesSet={pinnedSmilesSet}
+            onOpenBriefingDeck={(evaluation) =>
+              setBriefingDeckPayload({
+                evaluation,
+                target: localizedRun.target,
+                diseaseQuery: effectiveResearchGoal,
+                totalCandidates: localizedRun.evaluations.length,
+              })
+            }
           />
         )}
 
@@ -1383,6 +1449,23 @@ export default function App() {
           <span>{t.footer.disclaimer}</span>
         </div>
       </footer>
+      <PinCompareDrawer
+        items={pinnedMolecules}
+        activeTarget={selectedTarget}
+        isOpen={isCompareDrawerOpen}
+        onToggleOpen={setIsCompareDrawerOpen}
+        onRemoveItem={handleRemovePinned}
+        onClearAll={handleClearPinned}
+        onPromoteToPipeline={handlePromoteToPipeline}
+      />
+      <ExecutiveBriefingDeckModal
+        isOpen={Boolean(briefingDeckPayload)}
+        onClose={() => setBriefingDeckPayload(null)}
+        evaluation={briefingDeckPayload?.evaluation ?? null}
+        target={briefingDeckPayload?.target ?? localizedRun.target}
+        diseaseQuery={briefingDeckPayload?.diseaseQuery}
+        totalCandidates={briefingDeckPayload?.totalCandidates ?? localizedRun.evaluations.length}
+      />
     </div>
   );
 }

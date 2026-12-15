@@ -12,6 +12,9 @@ interface Molecule2DViewerProps {
   compact?: boolean;
   atomHighlights?: Record<number, AtomRiskCategory[]>;
   activeRiskLayers?: Record<AtomRiskCategory, boolean>;
+  interactiveEditMode?: boolean;
+  selectedAtomId?: number | null;
+  onSelectAtom?: (atomId: number) => void;
 }
 
 const RISK_HALO_STYLE: Record<AtomRiskCategory, { fill: string; stroke: string; label: string }> = {
@@ -40,6 +43,9 @@ export const Molecule2DViewer: React.FC<Molecule2DViewerProps> = ({
   compact = false,
   atomHighlights,
   activeRiskLayers,
+  interactiveEditMode = false,
+  selectedAtomId = null,
+  onSelectAtom,
 }) => {
   const { t } = useI18n();
   const [zoom, setZoom] = useState(1);
@@ -220,14 +226,26 @@ export const Molecule2DViewer: React.FC<Molecule2DViewerProps> = ({
               ? rawRisks.filter((r) => activeRiskLayers[r])
               : rawRisks;
 
+            const isSelected = interactiveEditMode && selectedAtomId === atom.id;
+
             return (
               <g
                 key={atom.id}
+                data-testid={interactiveEditMode ? `atom-node-${atom.id}` : undefined}
                 transform={`translate(${atom.x}, ${atom.y})`}
                 onMouseEnter={() => setHoveredAtom(atom)}
                 onMouseLeave={() => setHoveredAtom(null)}
+                onClick={interactiveEditMode ? () => onSelectAtom?.(atom.id) : undefined}
                 className="cursor-pointer"
               >
+                {interactiveEditMode && (
+                  <circle
+                    r="13.5"
+                    fill="transparent"
+                    stroke={isSelected ? '#1D4ED8' : 'transparent'}
+                    strokeWidth={isSelected ? '2.2' : '0'}
+                  />
+                )}
                 {visibleRisks.map((riskCat, idx) => {
                   const st = RISK_HALO_STYLE[riskCat];
                   return (
@@ -242,12 +260,12 @@ export const Molecule2DViewer: React.FC<Molecule2DViewerProps> = ({
                     />
                   );
                 })}
-                {isHovered && (
+                {(isHovered || isSelected) && (
                   <circle
                     r="13"
-                    fill="#DBEAFE"
-                    stroke="#2563EB"
-                    strokeWidth="1.5"
+                    fill={isSelected ? '#BFDBFE' : '#DBEAFE'}
+                    stroke={isSelected ? '#1D4ED8' : '#2563EB'}
+                    strokeWidth={isSelected ? '2' : '1.5'}
                   />
                 )}
                 {showLabel ? (
@@ -266,9 +284,9 @@ export const Molecule2DViewer: React.FC<Molecule2DViewerProps> = ({
                   </>
                 ) : (
                   <circle
-                    r={isHovered ? 4.5 : 2.5}
-                    fill={isHovered ? '#2563EB' : '#475569'}
-                    opacity={isHovered ? 1 : 0.45}
+                    r={isSelected ? 5.2 : isHovered ? 4.5 : interactiveEditMode ? 3.4 : 2.5}
+                    fill={isSelected ? '#1D4ED8' : isHovered ? '#2563EB' : '#475569'}
+                    opacity={isSelected || isHovered ? 1 : interactiveEditMode ? 0.65 : 0.45}
                   />
                 )}
               </g>

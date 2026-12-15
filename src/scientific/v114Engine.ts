@@ -719,8 +719,67 @@ export function buildPreIndMarkdownDossier(params: {
     baselineOralFPct: number;
     formulatedOralFPct: number;
   } | null;
+  popPkSummary?: {
+    designType: string;
+    mabelStartDoseMg: number;
+    recommendedRp2dMg: number;
+    estimatedMtdMg: number;
+    therapeuticWindowFold: number;
+    cypPmExposureFold: number;
+    companionDiagnostic: string;
+    pdBiomarker: string;
+  } | null;
+  indGlpSummary?: {
+    rat28dNoaelMgKg: number;
+    nonRodentSpecies: string;
+    nonRodent28dNoaelMgKg: number;
+    hedSafetyMarginFold: number;
+    readinessVerdict: string;
+    totalTimelineMonths: number;
+    totalBudgetUsdK: number;
+  } | null;
+  onTargetSafetySummary?: {
+    gwasEvidenceTier: string;
+    pliScore: number;
+    overallOnTargetRisk: string;
+    summaryLine: string;
+  } | null;
+  clinicalDdiSummary?: {
+    fdaDdiVerdict: string;
+    ppiAcidReductionRisk: string;
+    ppiExposureDropPct: number;
+    cyp3a4R1: number;
+    topRecommendation: string;
+  } | null;
+  saltCmcSummary?: {
+    topSaltRecommendation: string;
+    foodEffectRatio: number;
+    foodEffectLabel: string;
+    shelfLifeReadiness: string;
+  } | null;
+  phase2EnpvSummary?: {
+    totalEnrolledN: number;
+    totalScreenedN: number;
+    cumulativePosPct: number;
+    baseEnpvUsdM: number;
+    commercialVerdict: string;
+  } | null;
 }): string {
-  const { target, diseaseQuery, dossier, topEvaluation, trials, evolution, bcsSummary } = params;
+  const {
+    target,
+    diseaseQuery,
+    dossier,
+    topEvaluation,
+    trials,
+    evolution,
+    bcsSummary,
+    popPkSummary,
+    indGlpSummary,
+    onTargetSafetySummary,
+    clinicalDdiSummary,
+    saltCmcSummary,
+    phase2EnpvSummary,
+  } = params;
   const leadName = evolution?.bestSnapshot.name ?? dossier?.lead.evaluation.name ?? topEvaluation?.name ?? 'Lead Candidate';
   const leadSmiles = evolution?.bestSnapshot.smiles ?? dossier?.lead.evaluation.smiles ?? topEvaluation?.smiles ?? '';
   const leadScore = evolution?.bestSnapshot.mpoScore ?? dossier?.lead.evaluation.compositeScore ?? topEvaluation?.compositeScore ?? 0;
@@ -730,7 +789,7 @@ export function buildPreIndMarkdownDossier(params: {
   const lines: string[] = [
     `# Pre-IND Candidate Nomination & Markush IP Summary`,
     ``,
-    `- **Generated**: ${dateStr} (旺财工作室 · DrugDiscovery AI Platform v1.15.0)`,
+    `- **Generated**: ${dateStr} (旺财工作室 · DrugDiscovery AI Platform v1.19.0)`,
     `- **Disease / Indication**: ${diseaseQuery || target.diseaseArea}`,
     `- **Nominated Target**: ${target.symbol} (${target.name}) | UniProt: \`${target.uniprotId}\` | PDB: \`${target.pdbId}\``,
     `- **Nominated Lead Compound**: **${leadName}**`,
@@ -789,20 +848,77 @@ export function buildPreIndMarkdownDossier(params: {
     lines.push(`- Live ClinicalTrials.gov v2 lookup not yet executed or returned 0 matching studies for this query.`);
   }
 
+  let nextSecNum = 5;
   if (bcsSummary) {
     lines.push(
       ``,
-      `## 5. CMC Biopharmaceutics (BCS) & Oral Formulation Strategy`,
+      `## ${nextSecNum}. CMC Biopharmaceutics (BCS) & Oral Formulation Strategy`,
       `- **BCS Classification**: **${bcsSummary.bcsClass}** (FDA Dose Number \`Do = ${bcsSummary.doseNumberDo}\`, FeSSIF/FaSSIF Food Effect \`${bcsSummary.foodEffectFold}×\`)`,
       `- **Priority Salt / Cocrystal Form**: ${bcsSummary.recommendedSalt}`,
       `- **Enabling Formulation Platform**: ${bcsSummary.enablingStrategyTitle} (\`${bcsSummary.excipientSystem}\`)`,
       `- **Projected Oral Bioavailability Uplift**: \`${bcsSummary.baselineOralFPct}% → ${bcsSummary.formulatedOralFPct}%\``
     );
+    nextSecNum += 1;
+  }
+
+  if (popPkSummary) {
+    lines.push(
+      ``,
+      `## ${nextSecNum}. Phase I Clinical Dose Escalation, PopPK & CDx Strategy`,
+      `- **Trial Design & Escalation Ladder**: \`${popPkSummary.designType}\` — MABEL Start \`${popPkSummary.mabelStartDoseMg} mg QD\` → Recommended RP2D \`${popPkSummary.recommendedRp2dMg} mg QD\` → Est. MTD \`${popPkSummary.estimatedMtdMg} mg QD\` (Clinical Window \`${popPkSummary.therapeuticWindowFold}×\`)`,
+      `- **CYP Poor-Metabolizer Exposure Risk**: Predicted \`${popPkSummary.cypPmExposureFold}×\` AUC elevation in CYP3A4/2D6 PM genotype subgroup`,
+      `- **Companion Diagnostic (CDx)**: ${popPkSummary.companionDiagnostic}`,
+      `- **Pharmacodynamic Biomarker**: ${popPkSummary.pdBiomarker}`
+    );
+    nextSecNum += 1;
+  }
+
+  if (indGlpSummary) {
+    lines.push(
+      ``,
+      `## ${nextSecNum}. IND-Enabling GLP Toxicology, Critical-Path Gantt & Budget`,
+      `- **28-Day GLP NOAEL**: Rat \`${indGlpSummary.rat28dNoaelMgKg} mg/kg/day\` | ${indGlpSummary.nonRodentSpecies} \`${indGlpSummary.nonRodent28dNoaelMgKg} mg/kg/day\``,
+      `- **FDA HED Safety Margin vs FIH Starting Dose**: \`${indGlpSummary.hedSafetyMarginFold}×\` (\`${indGlpSummary.readinessVerdict}\`)`,
+      `- **PCC → IND Critical-Path Timeline & Budget**: \`${indGlpSummary.totalTimelineMonths} months\` | Estimated GLP + GMP Budget \`$${indGlpSummary.totalBudgetUsdK}K\``
+    );
+    nextSecNum += 1;
+  }
+
+  if (onTargetSafetySummary) {
+    lines.push(
+      ``,
+      `## ${nextSecNum}. On-Target Safety, Organ Expression & Genetic Evidence`,
+      `- **Human Genetics Validation**: ${onTargetSafetySummary.gwasEvidenceTier} (gnomAD \`pLI = ${onTargetSafetySummary.pliScore}\`)`,
+      `- **Mechanism-Based Safety Risk**: \`${onTargetSafetySummary.overallOnTargetRisk}\``,
+      `- **Translational Summary**: ${onTargetSafetySummary.summaryLine}`
+    );
+    nextSecNum += 1;
+  }
+
+  if (clinicalDdiSummary || saltCmcSummary || phase2EnpvSummary) {
+    lines.push(``, `## ${nextSecNum}. Clinical DDI, Solid-State CMC & Phase II PoC / eNPV Summary`);
+    if (clinicalDdiSummary) {
+      lines.push(
+        `- **FDA Clinical DDI Verdict**: \`${clinicalDdiSummary.fdaDdiVerdict}\` (CYP3A4 \`R1 = ${clinicalDdiSummary.cyp3a4R1}\`, PPI gastric pH risk \`${clinicalDdiSummary.ppiAcidReductionRisk}\` / −${clinicalDdiSummary.ppiExposureDropPct}% AUC)`,
+        `- **Clinical DDI Protocol Guidance**: ${clinicalDdiSummary.topRecommendation}`
+      );
+    }
+    if (saltCmcSummary) {
+      lines.push(
+        `- **Solid-State Salt / Food Effect / ICH Q1A**: Priority \`${saltCmcSummary.topSaltRecommendation}\` | FeSSIF/FaSSIF \`${saltCmcSummary.foodEffectRatio}×\` (\`${saltCmcSummary.foodEffectLabel}\`) | Shelf-life \`${saltCmcSummary.shelfLifeReadiness}\``
+      );
+    }
+    if (phase2EnpvSummary) {
+      lines.push(
+        `- **Phase II PoC & Commercial Valuation**: Est. \`N = ${phase2EnpvSummary.totalEnrolledN}\` enrolled (\`${phase2EnpvSummary.totalScreenedN}\` CDx screened) | Cumulative LOA \`${phase2EnpvSummary.cumulativePosPct}%\` | Base rNPV/eNPV \`$${phase2EnpvSummary.baseEnpvUsdM}M\` (\`${phase2EnpvSummary.commercialVerdict}\`)`
+      );
+    }
+    nextSecNum += 1;
   }
 
   lines.push(
     ``,
-    `## ${bcsSummary ? '6' : '5'}. Recommended IND-Enabling Preclinical Assay Plan`,
+    `## ${nextSecNum}. Recommended IND-Enabling Preclinical Assay Plan`,
     `1. Biochemical ${target.symbol} enzymatic/binding IC50 + cellular target engagement (NanoBRET / phospho-biomarker).`,
     `2. Automated patch-clamp hERG & Eurofins SafetyScreen-8 secondary pharmacology counter-screen.`,
     `3. Human & rodent hepatocyte CL_int, plasma protein binding (fu,p), Caco-2/MDCK-MDR1 efflux ratio, and 7-day mouse/rat PK-PD exposure.`,

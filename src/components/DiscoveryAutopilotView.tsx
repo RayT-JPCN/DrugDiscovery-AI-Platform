@@ -9,7 +9,9 @@ import {
   Dna,
   FlaskConical,
   Loader2,
+  Pin,
   Play,
+  Presentation,
   Rocket,
   ShieldCheck,
   Sparkles,
@@ -18,6 +20,8 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { V113_COPY } from '../i18n/v113Translations';
+import { V116_COPY } from '../i18n/v116Translations';
+import { V118_COPY } from '../i18n/v118Translations';
 import { analyzeMolecule } from '../scientific/smiles';
 import { Molecule2DViewer } from './Molecule2DViewer';
 import { OffTargetSynthesisCard } from './OffTargetSynthesisCard';
@@ -26,6 +30,16 @@ import { ClinicalTrialsPreIndCard } from './ClinicalTrialsPreIndCard';
 import { ModalityLabCard } from './ModalityLabCard';
 import { ResistanceAndParalogLabCard } from './ResistanceAndParalogLabCard';
 import { BcsFormulationCard } from './BcsFormulationCard';
+import { FtoPatentScannerCard } from './FtoPatentScannerCard';
+import { PopPkPhase1Card } from './PopPkPhase1Card';
+import { ProcessChemRfqCard } from './ProcessChemRfqCard';
+import { IndGlpToxGanttCard } from './IndGlpToxGanttCard';
+import { StereochemistryLabCard } from './StereochemistryLabCard';
+import { OnTargetSafetyCard } from './OnTargetSafetyCard';
+import { ClinicalDdiLabCard } from './ClinicalDdiLabCard';
+import { SaltFormulationDegradationCard } from './SaltFormulationDegradationCard';
+import { Phase2TrialPosEnpvCard } from './Phase2TrialPosEnpvCard';
+import { SectionTocNavigator, type TocSectionItem } from './SectionTocNavigator';
 import {
   CURATED_DISEASE_PRESETS,
   runAutomatedDryLabAutopilot,
@@ -38,7 +52,7 @@ import {
 } from '../scientific/discoveryEngine';
 import type { MultiRoundEvolutionResult } from '../scientific/v114Engine';
 import { evaluateBcsAndFormulation, type BcsClass } from '../scientific/v115Engine';
-import type { CandidateInputItem, ProteinTarget } from '../scientific/types';
+import type { CandidateEvaluation, CandidateInputItem, ProteinTarget } from '../scientific/types';
 
 interface DiscoveryAutopilotViewProps {
   onLoadIntoWorkspace: (
@@ -62,6 +76,19 @@ interface DiscoveryAutopilotViewProps {
     bcsClass: BcsClass;
     reviewNote: string;
   }) => Promise<void>;
+  onPinMolecule?: (item: {
+    name: string;
+    smiles: string;
+    sourceLabel: string;
+    targetSymbol: string;
+  }) => void;
+  pinnedSmilesSet?: Set<string>;
+  onOpenBriefingDeck?: (payload: {
+    evaluation: CandidateEvaluation;
+    target: ProteinTarget;
+    diseaseQuery?: string;
+    totalCandidates?: number;
+  }) => void;
 }
 
 type StageState = 'idle' | 'running' | 'done';
@@ -87,9 +114,14 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
   onLoadIntoWorkspace,
   onSaveDiscoveryRun,
   onPromoteToPipeline,
+  onPinMolecule,
+  pinnedSmilesSet,
+  onOpenBriefingDeck,
 }) => {
   const { locale } = useI18n();
   const copy = V113_COPY[locale].autopilot;
+  const v116Focus = V116_COPY[locale].compareAndFocus;
+  const v118Briefing = V118_COPY[locale].briefingDeck;
 
   const [diseaseQuery, setDiseaseQuery] = useState(
     locale === 'en'
@@ -132,6 +164,27 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
       dossier.lead
     );
   }, [dossier, inspectedMoleculeId]);
+
+  const [activeDiscTocId, setActiveDiscTocId] = useState<string | null>(null);
+
+  const discoveryTocItems = useMemo<TocSectionItem[]>(() => {
+    return [
+      { id: 'sec-disc-evolution', label: locale === 'en' ? 'Lead Evolution' : locale === 'ja' ? 'リード最適化' : '多轮先导进化', group: 'core', keywords: 'evolution r0 r3 analog' },
+      { id: 'sec-disc-resistance', label: locale === 'en' ? 'Resistance & Paralogs' : locale === 'ja' ? '耐性・パラログ' : '耐药与旁系选择性', group: 'dmpk', keywords: 'mutation resistance paralog' },
+      { id: 'sec-disc-ddi', label: locale === 'en' ? 'Clinical DDI' : locale === 'ja' ? '臨床DDI' : '临床 DDI 与转运体', group: 'dmpk', keywords: 'ddi cyp p-gp bcrp oatp ppi' },
+      { id: 'sec-disc-ontarget', label: locale === 'en' ? 'On-Target Safety' : locale === 'ja' ? 'オンターゲット毒性' : '靶点内源毒性', group: 'dmpk', keywords: 'organ safety pli gwas' },
+      { id: 'sec-disc-bcs', label: locale === 'en' ? 'BCS Formulation' : locale === 'ja' ? 'BCS 製剤' : 'BCS 剂型策略', group: 'cmc', keywords: 'bcs solubility oral' },
+      { id: 'sec-disc-salt', label: locale === 'en' ? 'Salt & Degradation' : locale === 'ja' ? '塩型・強制分解' : '盐型溶出与降解', group: 'cmc', keywords: 'salt fassif fessif degradation ich q1a' },
+      { id: 'sec-disc-preind', label: locale === 'en' ? 'ClinicalTrials & Pre-IND' : locale === 'ja' ? '臨床競合・Pre-IND' : '临床竞品与 Pre-IND', group: 'clinical', keywords: 'preind markush trials nct' },
+      { id: 'sec-disc-phase2', label: locale === 'en' ? 'Phase II PoC & eNPV' : locale === 'ja' ? 'Phase II・eNPV' : 'Phase II 与 eNPV', group: 'clinical', keywords: 'phase 2 poc sample size pos rnpv enpv' },
+    ];
+  }, [locale]);
+
+  const jumpDiscSection = (id: string) => {
+    setActiveDiscTocId(id);
+    const el = document.getElementById(id);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const callDiscoverTargets = async (
     queryText: string,
@@ -783,6 +836,13 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
       {/* Stage 3-5 Results: Executive Dry-Lab Go/No-Go Dossier + SafetyScreen-8 + Synthesis */}
       {dossier && inspectedSummary && (
         <div data-testid="drylab-dossier-section" className="space-y-5">
+          {/* v1.19.0: Sticky Collapsible Dossier Outline Navigator */}
+          <SectionTocNavigator
+            items={discoveryTocItems}
+            activeId={activeDiscTocId}
+            onJump={jumpDiscSection}
+          />
+
           {/* Verdict Banner + Action Bar */}
           <section
             className={`rounded-xl border p-5 space-y-4 ${
@@ -812,6 +872,50 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onOpenBriefingDeck && (
+                  <button
+                    type="button"
+                    data-testid="discovery-briefing-deck-btn"
+                    onClick={() =>
+                      onOpenBriefingDeck({
+                        evaluation: inspectedSummary.evaluation,
+                        target: dossier.target,
+                        diseaseQuery,
+                        totalCandidates: dossier.rankedCandidates.length,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <Presentation className="w-3.5 h-3.5" />
+                    <span>{v118Briefing.openDeckBtn}</span>
+                  </button>
+                )}
+                {onPinMolecule && (
+                  <button
+                    type="button"
+                    data-testid="discovery-pin-lead-btn"
+                    onClick={() =>
+                      onPinMolecule({
+                        name: inspectedSummary.evaluation.name,
+                        smiles: inspectedSummary.evaluation.smiles,
+                        sourceLabel: 'AI Discovery',
+                        targetSymbol: dossier.target.symbol,
+                      })
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                      pinnedSmilesSet?.has(inspectedSummary.evaluation.smiles)
+                        ? 'bg-blue-50 text-blue-800 border-blue-300'
+                        : 'bg-white hover:bg-slate-50 text-slate-800 border-slate-300'
+                    }`}
+                  >
+                    <Pin className="w-3.5 h-3.5 text-blue-700" />
+                    <span>
+                      {pinnedSmilesSet?.has(inspectedSummary.evaluation.smiles)
+                        ? v116Focus.pinnedBtn
+                        : v116Focus.pinBtn}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="load-into-workspace-btn"
@@ -879,6 +983,38 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
                   {dossier.lead.offTarget.cleanTargetsCount}/8 · {dossier.lead.synthesis.stepCount} stp
                 </div>
               </div>
+            </div>
+
+            {/* Quick Section Jump TOC for Long Dry-Lab Dossier */}
+            <div
+              data-testid="discovery-stage-toc"
+              className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-slate-200/80 text-[11px]"
+            >
+              <span className="font-semibold text-slate-500 mr-1">{v116Focus.jumpTocLabel}:</span>
+              {[
+                { id: 'sec-disc-evolution', label: 'AI Lead Evolution' },
+                { id: 'sec-fto-scanner', label: 'PubChem FTO' },
+                { id: 'sec-disc-preind', label: 'Pre-IND & Trials' },
+                { id: 'sec-poppk-phase1', label: v116Focus.tocPopPk },
+                { id: 'sec-disc-resistance', label: v116Focus.tocResistance },
+                { id: 'sec-disc-bcs', label: v116Focus.tocBcs },
+                { id: 'sec-process-rfq', label: v116Focus.tocProcessRfq },
+                { id: 'sec-ontarget-safety', label: 'On-Target Safety' },
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() =>
+                    document.getElementById(item.id)?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'start',
+                    })
+                  }
+                  className="px-2 py-0.5 rounded bg-white/90 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
           </section>
 
@@ -1009,22 +1145,41 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
           />
 
           {/* v1.14.0: Defect-Driven Multi-Round AI Lead Evolution (R0 -> R3) */}
-          <LeadEvolutionPanel
+          <div id="sec-disc-evolution" className="scroll-mt-20">
+            <LeadEvolutionPanel
+              target={dossier.target}
+              lead={dossier.lead}
+              modality={modality}
+              evolution={evolution}
+              onEvolutionComplete={setEvolution}
+              onAdoptEvolvedLead={handleAdoptEvolvedLead}
+            />
+          </div>
+
+          {/* v1.16.0: Live PubChem FTO Collision Scanner & De-Collision Scaffold Hop */}
+          <FtoPatentScannerCard
+            smiles={inspectedSummary.evaluation.smiles}
+            moleculeName={inspectedSummary.evaluation.name}
             target={dossier.target}
-            lead={dossier.lead}
-            modality={modality}
-            evolution={evolution}
-            onEvolutionComplete={setEvolution}
-            onAdoptEvolvedLead={handleAdoptEvolvedLead}
+            onApplyHop={handleAdoptEvolvedLead}
+            onPinMolecule={onPinMolecule}
           />
 
           {/* v1.14.0: Live ClinicalTrials.gov v2 Pipeline Intelligence & Pre-IND / Markush Dossier */}
-          <ClinicalTrialsPreIndCard
-            key={dossier.target.targetId}
+          <div id="sec-disc-preind" className="scroll-mt-20">
+            <ClinicalTrialsPreIndCard
+              key={dossier.target.targetId}
+              target={dossier.target}
+              diseaseQuery={diseaseQuery}
+              dossier={dossier}
+              evolution={evolution}
+            />
+          </div>
+
+          {/* v1.16.0: Phase I Dose Escalation (BOIN / 3+3) & PopPK Monte Carlo Simulator */}
+          <PopPkPhase1Card
+            candidate={inspectedSummary.evaluation}
             target={dossier.target}
-            diseaseQuery={diseaseQuery}
-            dossier={dossier}
-            evolution={evolution}
           />
 
           {/* v1.14.0: Next-Gen Modality Lab (PROTAC Degrader & ADC Payload-Linker) */}
@@ -1033,14 +1188,64 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
           />
 
           {/* v1.15.0: Clinical Resistance Mutation & Paralog Isoform Selectivity Lab */}
-          <ResistanceAndParalogLabCard
+          <div id="sec-disc-resistance" className="scroll-mt-20">
+            <ResistanceAndParalogLabCard
+              candidate={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          </div>
+
+          {/* v1.15.0: BCS Biopharmaceutics & CMC Formulation Strategy Advisor */}
+          <div id="sec-disc-bcs" className="scroll-mt-20">
+            <BcsFormulationCard
+              candidate={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          </div>
+
+          {/* v1.16.0: Process Chemistry Scale-Up Route, PMI Green Metrics & CRO Synthesis RFQ */}
+          <ProcessChemRfqCard
+            smiles={inspectedSummary.evaluation.smiles}
+            moleculeName={inspectedSummary.evaluation.name}
+            targetSymbol={dossier.target.symbol}
+          />
+
+          {/* v1.17.0: IND-Enabling 28-Day GLP Toxicology, Critical-Path Gantt & Budget Planner */}
+          <IndGlpToxGanttCard
             candidate={inspectedSummary.evaluation}
             target={dossier.target}
           />
 
-          {/* v1.15.0: BCS Biopharmaceutics & CMC Formulation Strategy Advisor */}
-          <BcsFormulationCard
-            candidate={inspectedSummary.evaluation}
+          {/* v1.17.0: Stereochemistry Audit, Chiral Switch & Atropisomer Lab */}
+          <StereochemistryLabCard
+            smiles={inspectedSummary.evaluation.smiles}
+            moleculeName={inspectedSummary.evaluation.name}
+            target={dossier.target}
+          />
+
+          {/* v1.18.0: On-Target Safety, Organ Expression Atlas & Human Genetic Evidence */}
+          <div id="sec-disc-ontarget" className="scroll-mt-24">
+            <OnTargetSafetyCard target={dossier.target} />
+          </div>
+
+          {/* v1.19.0: Clinical DDI & Transporter Risk Simulator */}
+          <ClinicalDdiLabCard
+            sectionId="sec-disc-ddi"
+            evaluation={inspectedSummary.evaluation}
+            target={dossier.target}
+          />
+
+          {/* v1.19.0: CMC Salt/Co-Crystal, FaSSIF Food Effect & ICH Q1A Forced Degradation */}
+          <SaltFormulationDegradationCard
+            sectionId="sec-disc-salt"
+            evaluation={inspectedSummary.evaluation}
+            target={dossier.target}
+          />
+
+          {/* v1.19.0: Phase II PoC Sample Size, Biomarker Stratification & PoS / eNPV */}
+          <Phase2TrialPosEnpvCard
+            sectionId="sec-disc-phase2"
+            evaluation={inspectedSummary.evaluation}
             target={dossier.target}
           />
 
