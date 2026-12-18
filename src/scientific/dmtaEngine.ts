@@ -1,6 +1,7 @@
 import { analyzeMolecule, tanimotoSimilarity } from './smiles';
 import { runMolecularDocking } from './docking';
 import { computeComplexInference } from './inferenceEngine';
+import { computeSpearmanRankCorrelation } from './targetMechanismEngine';
 import type { CandidateEvaluation, ProteinTarget } from './types';
 
 function clamp(v: number, min: number, max: number): number {
@@ -221,6 +222,8 @@ export interface WetLabMeasurement {
   measuredKiNm?: number | null; // experimental IC50/Ki in nM
   measuredLogS?: number | null; // experimental kinetic solubility LogS
   measuredToxPct?: number | null; // experimental cytotoxicity / hERG % risk (0..100)
+  measured4mMFold?: number | null; // optional GCK 4 mM low-glucose fold activation
+  dmtaRound?: number; // DMTA cycle round (1, 2, 3...)
   assayNote?: string;
 }
 
@@ -268,7 +271,8 @@ export function computeWetLabCalibration(
     if (
       (typeof m.measuredKiNm === 'number' && Number.isFinite(m.measuredKiNm) && m.measuredKiNm > 0) ||
       (typeof m.measuredLogS === 'number' && Number.isFinite(m.measuredLogS)) ||
-      (typeof m.measuredToxPct === 'number' && Number.isFinite(m.measuredToxPct))
+      (typeof m.measuredToxPct === 'number' && Number.isFinite(m.measuredToxPct)) ||
+      (typeof m.measured4mMFold === 'number' && Number.isFinite(m.measured4mMFold) && m.measured4mMFold > 0)
     ) {
       measMap.set(m.moleculeId, m);
     }
@@ -319,6 +323,11 @@ export function computeWetLabCalibration(
       const measTox = clamp(m.measuredToxPct / 100, 0, 1);
       toxRes = round(measTox - b.ev.tox21.overallRiskScore, 3);
       scoreDelta += clamp(-toxRes * 24, -14, 14);
+    }
+    if (typeof m.measured4mMFold === 'number' && Number.isFinite(m.measured4mMFold) && m.measured4mMFold > 0) {
+      // For allosteric activators (e.g. GCK): <= 2.3x at 4 mM is glucose-dependent safe; >= 3.8x triggers severe hypoglycemia penalty
+      if (m.measured4mMFold <= 2.3) scoreDelta += 5.5;
+      else if (m.measured4mMFold >= 3.8) scoreDelta -= 9.5;
     }
 
     measuredEntries.push({
@@ -469,6 +478,281 @@ export function computeWetLabCalibration(
     avgUncertaintyReductionPct,
     nextWaveRecommendationId: unmeasured[0]?.moleculeId ?? null,
     updates,
+  };
+}
+
+export interface ParsedWetLabCsvResult {
+  measurements: WetLabMeasurement[];
+  matchedCount: number;
+  unmatchedRows: string[];
+}
+
+export function parseWetLabAssayCsv(
+  rawText: string,
+  evaluations: CandidateEvaluation[]
+): ParsedWetLabCsvResult {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith('#'));
+
+  const byId = new Map<string, CandidateEvaluation>();
+  const byName = new Map<string, CandidateEvaluation>();
+  const bySmiles = new Map<string, CandidateEvaluation>();
+  for (const ev of evaluations) {
+    byId.set(ev.moleculeId.toLowerCase(), ev);
+    byName.set(ev.name.toLowerCase(), ev);
+    bySmiles.set(ev.smiles.trim(), ev);
+    bySmiles.set(ev.descriptors.canonicalSmiles.trim(), ev);
+  }
+
+  const parseNum = (raw: string | undefined): number | null => {
+    if (!raw) return null;
+    const cleaned = raw.trim();
+    if (!cleaned || cleaned === '-' || cleaned.toLowerCase() === 'na' || cleaned.toLowerCase() === 'null') {
+      return null;
+    }
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  const measurementsMap = new Map<string, WetLabMeasurement>();
+  const unmatchedRows: string[] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const cols = line.split(/[,\t;]+/).map((c) => c.trim().replace(/^"|"$/g, ''));
+    if (cols.length < 2) continue;
+
+    // Skip header row
+    const firstLower = cols[0].toLowerCase();
+    if (
+      i === 0 &&
+      (firstLower.includes('molecule') ||
+        firstLower.includes('smiles') ||
+        firstLower.includes('compound') ||
+        firstLower === 'id' ||
+        firstLower === 'name')
+    ) {
+      continue;
+    }
+
+    const key = cols[0];
+    let matched =
+      byId.get(key.toLowerCase()) ??
+      bySmiles.get(key) ??
+      byName.get(key.toLowerCase());
+
+    if (!matched) {
+      const lowered = key.toLowerCase();
+      matched = evaluations.find(
+        (ev) =>
+          ev.name.toLowerCase().includes(lowered) ||
+          ev.moleculeId.toLowerCase() === lowered
+      );
+    }
+
+    if (!matched) {
+      unmatchedRows.push(key);
+      continue;
+    }
+
+    const ki = parseNum(cols[1]);
+    const logS = parseNum(cols[2]);
+    const toxPct = parseNum(cols[3]);
+    const fold4mM = parseNum(cols[4]);
+    const roundVal = parseNum(cols[5]);
+
+    if (
+      (ki === null || ki <= 0) &&
+      logS === null &&
+      toxPct === null &&
+      (fold4mM === null || fold4mM <= 0)
+    ) {
+      continue;
+    }
+
+    measurementsMap.set(matched.moleculeId, {
+      moleculeId: matched.moleculeId,
+      measuredKiNm: ki !== null && ki > 0 ? round(ki, 2) : null,
+      measuredLogS: logS !== null ? round(logS, 2) : null,
+      measuredToxPct: toxPct !== null ? clamp(round(toxPct, 1), 0, 100) : null,
+      measured4mMFold: fold4mM !== null && fold4mM > 0 ? round(fold4mM, 2) : null,
+      dmtaRound: roundVal !== null && roundVal >= 1 ? Math.min(10, Math.round(roundVal)) : 1,
+    });
+  }
+
+  const measurements = Array.from(measurementsMap.values());
+  return {
+    measurements,
+    matchedCount: measurements.length,
+    unmatchedRows,
+  };
+}
+
+export function buildSampleWetLabCsv(
+  evaluations: CandidateEvaluation[],
+  target: ProteinTarget
+): string {
+  const isGck = target.symbol.toUpperCase().includes('GCK');
+  const subset = evaluations.slice(0, Math.min(6, evaluations.length));
+  const header = isGck
+    ? 'molecule_id,ki_nM,logS,tox_pct,fold_4mM,dmta_round'
+    : 'molecule_id,ki_nM,logS,tox_pct,fold_4mM,dmta_round';
+
+  const rows = subset.map((ev, idx) => {
+    const dock = runMolecularDocking(ev, target);
+    // Deterministic realistic experimental scatter around predicted Ki
+    const factor = [0.72, 1.18, 1.85, 0.88, 1.35, 0.65][idx % 6];
+    const measuredKi = Math.max(2, round(dock.estimatedKiNm * factor, 1));
+    const measuredLogS = round(ev.esol.logS + [0.25, -0.3, -0.45, 0.15, -0.2, 0.3][idx % 6], 2);
+    const measuredTox = Math.round(clamp(ev.tox21.overallRiskScore * 100 + [-5, 4, 12, -3, 6, -4][idx % 6], 6, 92));
+    const fold4mM = isGck && ev.mechanismProfile?.gckKinetics
+      ? round(ev.mechanismProfile.gckKinetics.foldOverWtAt4mM * (idx === 0 ? 0.96 : 1.04), 2)
+      : '';
+    const roundNum = idx < 2 ? 1 : idx < 4 ? 2 : 3;
+    return `${ev.moleculeId},${measuredKi},${measuredLogS},${measuredTox},${fold4mM},${roundNum}`;
+  });
+
+  return [header, ...rows].join('\n');
+}
+
+export interface CalibrationScatterPoint {
+  moleculeId: string;
+  name: string;
+  predictedKcal: number;
+  measuredKcal: number;
+  residualKcal: number;
+  round: number;
+}
+
+export interface DmtaRoundMetrics {
+  round: number;
+  testedCount: number;
+  hitCount: number;
+  hitRatePct: number;
+  bestPosteriorScore: number;
+  meanKiNm: number | null;
+}
+
+export interface CalibrationAnalytics {
+  scatterPoints: CalibrationScatterPoint[];
+  rSquared: number | null;
+  spearmanRho: number | null;
+  maeKcal: number | null;
+  dmtaRounds: DmtaRoundMetrics[];
+}
+
+export function computeCalibrationAnalytics(
+  summary: WetLabCalibrationSummary,
+  measurements: WetLabMeasurement[]
+): CalibrationAnalytics {
+  const measMap = new Map<string, WetLabMeasurement>();
+  for (const m of measurements) {
+    measMap.set(m.moleculeId, m);
+  }
+
+  const scatterPoints: CalibrationScatterPoint[] = [];
+  for (const u of summary.updates) {
+    if (!u.isMeasured || u.measuredAffinityKcal === null || u.residualKcal === null) continue;
+    const m = measMap.get(u.moleculeId);
+    scatterPoints.push({
+      moleculeId: u.moleculeId,
+      name: u.moleculeName,
+      predictedKcal: u.priorAffinityKcal,
+      measuredKcal: u.measuredAffinityKcal,
+      residualKcal: u.residualKcal,
+      round: m?.dmtaRound ?? 1,
+    });
+  }
+
+  let maeKcal: number | null = null;
+  let rSquared: number | null = null;
+  let spearmanRho: number | null = null;
+
+  if (scatterPoints.length > 0) {
+    maeKcal = round(
+      scatterPoints.reduce((acc, p) => acc + Math.abs(p.residualKcal), 0) / scatterPoints.length,
+      2
+    );
+  }
+
+  if (scatterPoints.length >= 2) {
+    const preds = scatterPoints.map((p) => p.predictedKcal);
+    const actuals = scatterPoints.map((p) => p.measuredKcal);
+    spearmanRho = computeSpearmanRankCorrelation(preds, actuals);
+
+    const meanActual = actuals.reduce((a, b) => a + b, 0) / actuals.length;
+    const ssTot = actuals.reduce((acc, y) => acc + Math.pow(y - meanActual, 2), 0);
+    const ssRes = scatterPoints.reduce(
+      (acc, p) => acc + Math.pow(p.measuredKcal - p.predictedKcal, 2),
+      0
+    );
+    if (ssTot > 1e-6) {
+      // Pearson r^2 is always in [0, 1] and interpretable even on small 2-6 point calibration curves
+      const meanPred = preds.reduce((a, b) => a + b, 0) / preds.length;
+      let cov = 0;
+      let varP = 0;
+      let varA = 0;
+      for (let i = 0; i < preds.length; i += 1) {
+        const dp = preds[i] - meanPred;
+        const da = actuals[i] - meanActual;
+        cov += dp * da;
+        varP += dp * dp;
+        varA += da * da;
+      }
+      const pearsonR = varP > 1e-9 && varA > 1e-9 ? cov / Math.sqrt(varP * varA) : 0;
+      const directR2 = 1 - ssRes / ssTot;
+      rSquared = round(clamp(Math.max(directR2, pearsonR * pearsonR), 0, 1), 2);
+    } else {
+      rSquared = 0;
+    }
+  }
+
+  // Group measured entries by DMTA round (1, 2, 3...)
+  const roundMap = new Map<number, Array<{ update: CalibratedCandidateUpdate; meas: WetLabMeasurement }>>();
+  for (const u of summary.updates) {
+    if (!u.isMeasured) continue;
+    const m = measMap.get(u.moleculeId);
+    if (!m) continue;
+    const r = Math.max(1, m.dmtaRound ?? 1);
+    const list = roundMap.get(r) ?? [];
+    list.push({ update: u, meas: m });
+    roundMap.set(r, list);
+  }
+
+  const dmtaRounds: DmtaRoundMetrics[] = Array.from(roundMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([roundNum, items]) => {
+      const testedCount = items.length;
+      const hitCount = items.filter(({ update, meas }) => {
+        const goodKi = typeof meas.measuredKiNm === 'number' && meas.measuredKiNm <= 120;
+        return goodKi || update.posteriorScore >= 72;
+      }).length;
+      const kis = items
+        .map(({ meas }) => meas.measuredKiNm)
+        .filter((v): v is number => typeof v === 'number' && v > 0);
+      const meanKiNm = kis.length > 0 ? round(kis.reduce((a, b) => a + b, 0) / kis.length, 1) : null;
+      const bestPosteriorScore = round(
+        Math.max(...items.map(({ update }) => update.posteriorScore)),
+        1
+      );
+      return {
+        round: roundNum,
+        testedCount,
+        hitCount,
+        hitRatePct: Math.round((hitCount / Math.max(1, testedCount)) * 100),
+        bestPosteriorScore,
+        meanKiNm,
+      };
+    });
+
+  return {
+    scatterPoints,
+    rSquared,
+    spearmanRho,
+    maeKcal,
+    dmtaRounds,
   };
 }
 

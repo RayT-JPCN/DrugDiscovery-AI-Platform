@@ -9,12 +9,14 @@ import { APP_VERSION } from './data/versionNotes';
 import { V112_COPY } from './i18n/v112Translations';
 import { PinCompareDrawer } from './components/PinCompareDrawer';
 import { ExecutiveBriefingDeckModal } from './components/ExecutiveBriefingDeckModal';
+import { SharedSnapshotReadOnlyView } from './components/SharedSnapshotReadOnlyView';
 import {
   addPinnedMolecule,
   loadPinnedMolecules,
   savePinnedMolecules,
   type PinnedMoleculeItem,
 } from './scientific/v116Engine';
+import type { ResearchSessionSnapshot } from './scientific/v122Engine';
 
 // Route-level code splitting for Three.js 3D Docking & secondary operational consoles
 const MolecularDocking3DView = lazy(() =>
@@ -69,8 +71,10 @@ import {
   buildSavedRunFromActive,
   deleteCloudResearchRun,
   deleteLocalRun,
+  deleteServerWorkspaceRun,
   listCloudAssayFeedback,
   listCloudResearchRuns,
+  listServerWorkspaceRuns,
   loadLocalAssayFeedback,
   loadLocalChatTurns,
   loadLocalSavedRuns,
@@ -80,9 +84,20 @@ import {
   saveLocalAssayFeedback,
   saveLocalChatTurns,
   saveLocalRun,
+  saveServerWorkspaceRun,
+  updateCloudRunMetadata,
+  updateLocalRunMetadata,
+  updateServerWorkspaceRunMetadata,
   type ChatTurn,
   type SavedResearchRun,
 } from './scientific/historyService';
+import {
+  computeRunPersistenceSignature,
+  mergeSavedResearchRuns,
+  resolveActiveIdentityScope,
+  sanitizeRunMetadataPatch,
+  type RunMetadataPatch,
+} from './scientific/persistenceUtils';
 import {
   archiveCloudPipelineCandidate,
   createCloudPipelineCandidate,
@@ -112,6 +127,13 @@ import { useI18n } from './i18n/I18nContext';
 import { ADVANCED_TRANSLATIONS } from './i18n/advancedTranslations';
 import { getDefaultResearchGoal } from './i18n/localizedDatasets';
 import type { TranslationDictionary } from './i18n/translations';
+import { V117_COPY } from './i18n/v117Translations';
+import {
+  runVirtualHtsFunnel,
+  selectVhtsWorkspaceSyncHits,
+  type VhtsInputCompound,
+  type VhtsScreeningResult,
+} from './scientific/v117Engine';
 import type {
   AgentExecutionLog,
   CandidateEvaluation,
@@ -121,6 +143,7 @@ import type {
   ProteinTarget,
   ResearchProjectRun,
   ResearchTaskFlags,
+  VhtsSyncSummary,
 } from './scientific/types';
 
 function buildAgentLogs(
@@ -130,10 +153,17 @@ function buildAgentLogs(
   docCount: number,
   hasAiReport: boolean,
   al: TranslationDictionary['agentLogs'],
-  timestamp?: string
+  timestamp?: string,
+  vhtsSummary?: VhtsSyncSummary | null,
+  locale: 'zh' | 'ja' | 'en' = 'zh'
 ): AgentExecutionLog[] {
   const now = timestamp ?? new Date().toISOString();
-  return [
+  const vhtsCopy = V117_COPY[locale].vhtsFunnel;
+  const supervisorIn = vhtsSummary
+    ? `${al.targetInLabel} ${target.symbol} + vHTS ${vhtsSummary.totalInputCount} → ${evalCount} ${al.candidatesSuffix}`
+    : `${al.targetInLabel} ${target.symbol} + ${evalCount} ${al.candidatesSuffix}`;
+
+  const logs: AgentExecutionLog[] = [
     {
       executionId: `EXEC-${researchId.slice(-4)}-01`,
       researchId,
@@ -141,12 +171,42 @@ function buildAgentLogs(
       roleZh: al.supervisorRole,
       toolName: 'adk.plan_research_dag',
       executionMode: '编排',
-      inputSummary: `${al.targetInLabel} ${target.symbol} + ${evalCount} ${al.candidatesSuffix}`,
-      outputSummary: al.supervisorOut,
+      inputSummary: supervisorIn,
+      outputSummary: vhtsSummary
+        ? locale === 'en'
+          ? `Dispatched vHTS triage (${vhtsSummary.totalInputCount} SMILES → Top ${vhtsSummary.syncedCount}) + 3 parallel & 2 dependent stages`
+          : locale === 'ja'
+            ? `vHTS 一次選別 (${vhtsSummary.totalInputCount} 件 → Top ${vhtsSummary.syncedCount})＋3 並列・2 依存ステージを編成`
+            : `编排 vHTS 初筛（${vhtsSummary.totalInputCount} 条 → Top ${vhtsSummary.syncedCount}）+ 3 个并行子任务与 2 个依赖评估阶段`
+        : al.supervisorOut,
       durationMs: 42,
       status: '已完成',
       timestamp: now,
     },
+  ];
+
+  if (vhtsSummary) {
+    logs.push({
+      executionId: `EXEC-${researchId.slice(-4)}-01B`,
+      researchId,
+      agentName: 'vHTS Triage Agent',
+      roleZh: vhtsCopy.vhtsAgentRole,
+      toolName: 'vhts_funnel.screen_and_cluster',
+      executionMode: '并行执行',
+      inputSummary: `${vhtsSummary.totalInputCount} SMILES (${target.symbol})`,
+      outputSummary:
+        locale === 'en'
+          ? `Screened ${vhtsSummary.totalInputCount} → ${vhtsSummary.validCount} valid → ${vhtsSummary.passedCount} passed (${vhtsSummary.clusterCount} clusters) → synced Top ${vhtsSummary.syncedCount} to Workspace`
+          : locale === 'ja'
+            ? `${vhtsSummary.totalInputCount} 件投入 → 有効 ${vhtsSummary.validCount} → 通過 ${vhtsSummary.passedCount}（${vhtsSummary.clusterCount} 骨格簇）→ Top ${vhtsSummary.syncedCount} 件を同期`
+            : `完成 ${vhtsSummary.totalInputCount} 条 SMILES 漏斗初筛 → 有效 ${vhtsSummary.validCount} 条 → 过筛 ${vhtsSummary.passedCount} 条（${vhtsSummary.clusterCount} 个母核簇）→ 同步 Top ${vhtsSummary.syncedCount} 条入池`,
+      durationMs: Math.max(12, Math.round(vhtsSummary.durationMs)),
+      status: '已完成',
+      timestamp: now,
+    });
+  }
+
+  logs.push(
     {
       executionId: `EXEC-${researchId.slice(-4)}-02`,
       researchId,
@@ -181,8 +241,14 @@ function buildAgentLogs(
       toolName: 'rdkit_esol_tox21.batch_predict',
       executionMode: '并行执行',
       inputSummary: `${evalCount} ${al.moleculeInSuffix}`,
-      outputSummary: al.moleculeOut,
-      durationMs: 114,
+      outputSummary: vhtsSummary
+        ? locale === 'en'
+          ? `Computed descriptors, ESOL, Tox21 & ADMET for ${evalCount} vHTS-synced candidates`
+          : locale === 'ja'
+            ? `vHTS 同期 ${evalCount} 分子の記述子・ESOL・Tox21・ADMET を算出`
+            : `已完成 vHTS 同步的 ${evalCount} 个候选分子描述符、ESOL、Tox21 与 ADMET 计算`
+        : al.moleculeOut,
+      durationMs: Math.max(96, 70 + evalCount * 11),
       status: '已完成',
       timestamp: now,
     },
@@ -194,8 +260,14 @@ function buildAgentLogs(
       toolName: 'evaluation.check_ad_and_rank',
       executionMode: '依赖执行',
       inputSummary: `${al.evalInPrefix ? `${al.evalInPrefix} ` : ''}${evalCount} ${al.evalInSuffix}`,
-      outputSummary: al.evalOut,
-      durationMs: 53,
+      outputSummary: vhtsSummary
+        ? locale === 'en'
+          ? `Completed ${target.symbol} MoA calibration, AD checks & priority ranking across ${evalCount} hits`
+          : locale === 'ja'
+            ? `${target.symbol} 機序補正・適用域検証と ${evalCount} ヒットの優先順位付け完了`
+            : `完成 ${target.symbol} 靶点机制校正、适用域校验与 ${evalCount} 个命中分子优先级排序`
+        : al.evalOut,
+      durationMs: Math.max(48, 35 + evalCount * 5),
       status: '已完成',
       timestamp: now,
     },
@@ -211,8 +283,10 @@ function buildAgentLogs(
       durationMs: hasAiReport ? 1240 : 18,
       status: hasAiReport ? '已完成' : '待执行',
       timestamp: now,
-    },
-  ];
+    }
+  );
+
+  return logs;
 }
 
 function createInitialRun(
@@ -222,7 +296,9 @@ function createInitialRun(
   al: TranslationDictionary['agentLogs'],
   runIndex = 1,
   overrideResearchId?: string,
-  overrideAiReport?: GeminiResearchReport | null
+  overrideAiReport?: GeminiResearchReport | null,
+  vhtsSummary?: VhtsSyncSummary | null,
+  locale: 'zh' | 'ja' | 'en' = 'zh'
 ): ResearchProjectRun {
   const researchId = overrideResearchId ?? `RES-2026-${String(runIndex).padStart(4, '0')}`;
   const { evaluations } = evaluateAndRankCandidates(
@@ -242,7 +318,9 @@ function createInitialRun(
     retrievedDocuments.length,
     Boolean(overrideAiReport),
     al,
-    createdAt
+    createdAt,
+    vhtsSummary,
+    locale
   );
   return {
     researchId,
@@ -253,6 +331,7 @@ function createInitialRun(
     agentLogs,
     createdAt,
     aiReport: overrideAiReport ?? null,
+    vhtsSummary: vhtsSummary ?? null,
   };
 }
 
@@ -299,12 +378,18 @@ export default function App() {
 
   // Cloud Firestore Auth, Visitor IP Tracking & Saved History State
   const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [userProfile, setUserProfile] = useState<CloudUserProfile | null>(null);
   const [sessionId] = useState<string>(() => getOrCreateVisitorSessionId());
   const [guestLabel, setGuestLabel] = useState<string>(() => getStoredGuestLabel());
   const [visitorInfo, setVisitorInfo] = useState<WhoAmIResponse | null>(null);
   const lastLoggedTabRef = useRef<NavigationTab | null>(null);
-  const [savedRuns, setSavedRuns] = useState<SavedResearchRun[]>(() => loadLocalSavedRuns());
+  const hasUserModifiedWorkspaceRef = useRef<boolean>(false);
+  const lastAutoSavedSignatureRef = useRef<string>('');
+  const pendingRestoreTriggerRef = useRef<boolean>(true);
+  const [savedRuns, setSavedRuns] = useState<SavedResearchRun[]>(() =>
+    loadLocalSavedRuns(resolveActiveIdentityScope(null, getStoredGuestLabel()).localStorageSuffix)
+  );
   const [pipelineItems, setPipelineItems] = useState<ProgramPipelineCandidate[]>(() =>
     loadLocalPipelineCandidates()
   );
@@ -322,8 +407,26 @@ export default function App() {
     totalCandidates?: number;
   } | null>(null);
 
+  // Lifted vHTS Funnel session state so 300-SMILES runs persist across tabs & sync bi-directionally with target/workspace
+  const [vhtsSession, setVhtsSession] = useState<{
+    source: 'builtin' | 'custom';
+    compounds: VhtsInputCompound[];
+    result: VhtsScreeningResult;
+    targetId: string;
+    durationMs: number;
+    syncLimit: number;
+    syncMode: 'replace' | 'append';
+    syncedToWorkspace: boolean;
+  } | null>(null);
+
   // Workflow, Report & Interactive Scientific Agent Chat State
   const [isRunningWorkflow, setIsRunningWorkflow] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{
+    completed: number;
+    total: number;
+    stage: string;
+  } | null>(null);
+  const workflowAbortRef = useRef<AbortController | null>(null);
   const [isGeneratingReport, setIsGeneratingReport] = useState(false);
   const [reasoningMode, setReasoningMode] = useState<'standard' | 'deep'>('deep');
   const [mpoConfig, setMpoConfig] = useState<MpoConfig>(() => ({
@@ -408,39 +511,137 @@ export default function App() {
     });
   }, [activeTab, guestLabel, locale, sessionId, user]);
 
-  // Subscribe to Firebase Auth & sync Firestore research history + researcher profile
+  const identityScope = useMemo(
+    () => resolveActiveIdentityScope(user, guestLabel),
+    [user, guestLabel]
+  );
+
+  // Subscribe to Firebase Auth state
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      pendingRestoreTriggerRef.current = true;
       setUser(nextUser);
-      const localRuns = loadLocalSavedRuns();
-      const localPipeline = loadLocalPipelineCandidates();
-      if (nextUser) {
-        try {
-          const [cloudRuns, profile, cloudPipeline] = await Promise.all([
-            listCloudResearchRuns(nextUser.uid),
-            fetchCloudUserProfile(nextUser).catch(() => null),
-            listCloudPipelineCandidates(nextUser).catch(() => []),
-          ]);
-          if (profile) setUserProfile(profile);
-          const cloudIds = new Set(cloudRuns.map((r) => r.id));
-          setSavedRuns([...cloudRuns, ...localRuns.filter((r) => !cloudIds.has(r.id))]);
-          if (cloudPipeline.length > 0) {
-            setPipelineItems(cloudPipeline);
-          } else {
-            setPipelineItems(localPipeline);
-          }
-        } catch {
-          setSavedRuns(localRuns);
-          setPipelineItems(localPipeline);
-        }
-      } else {
+      setAuthReady(true);
+      if (!nextUser) {
         setUserProfile(null);
-        setSavedRuns(localRuns);
-        setPipelineItems(localPipeline);
       }
     });
     return () => unsubscribe();
   }, []);
+
+  // Hydrate saved runs for active identity (Firebase UID or Guest Username) & auto-restore latest previous content
+  useEffect(() => {
+    if (!authReady) return;
+    let cancelled = false;
+
+    const hydrateIdentityContent = async () => {
+      const localRuns = loadLocalSavedRuns(identityScope.localStorageSuffix);
+      const localPipeline = loadLocalPipelineCandidates();
+
+      let cloudRuns: SavedResearchRun[] = [];
+      let serverRuns: SavedResearchRun[] = [];
+
+      if (user?.emailVerified) {
+        try {
+          const [fetchedCloudRuns, fetchedServerRuns, profile, cloudPipeline] = await Promise.all([
+            listCloudResearchRuns(user.uid).catch(() => []),
+            listServerWorkspaceRuns(user, '').catch(() => []),
+            fetchCloudUserProfile(user).catch(() => null),
+            listCloudPipelineCandidates(user).catch(() => []),
+          ]);
+          if (cancelled) return;
+          cloudRuns = fetchedCloudRuns;
+          serverRuns = fetchedServerRuns;
+          if (profile) setUserProfile(profile);
+          setPipelineItems(cloudPipeline.length > 0 ? cloudPipeline : localPipeline);
+        } catch {
+          if (cancelled) return;
+          setPipelineItems(localPipeline);
+        }
+      } else {
+        setPipelineItems(localPipeline);
+        if (identityScope.displayUsername) {
+          serverRuns = await listServerWorkspaceRuns(null, identityScope.displayUsername).catch(
+            () => []
+          );
+          if (cancelled) return;
+        }
+      }
+
+      const mergedRuns = mergeSavedResearchRuns(
+        mergeSavedResearchRuns(cloudRuns, serverRuns, 100),
+        localRuns,
+        100
+      );
+      if (cancelled) return;
+      setSavedRuns(mergedRuns);
+
+      // Auto-restore latest saved run when visiting or switching to an identity that has saved history
+      const shouldAutoRestore =
+        pendingRestoreTriggerRef.current &&
+        mergedRuns.length > 0 &&
+        (identityScope.isAuthenticated || Boolean(identityScope.displayUsername));
+
+      if (shouldAutoRestore) {
+        pendingRestoreTriggerRef.current = false;
+        const latest = mergedRuns[0];
+        const foundTarget =
+          PROTEIN_TARGETS.find((item) => item.targetId === latest.targetId) ??
+          customTargets.find((item) => item.targetId === latest.targetId) ??
+          PROTEIN_TARGETS[0];
+        const restoredCandidates =
+          latest.candidates.length > 0
+            ? latest.candidates
+            : DEFAULT_CANDIDATES_BY_TARGET[foundTarget.targetId] ?? candidates;
+
+        const restoredSig = `${identityScope.scopeKey}::${computeRunPersistenceSignature({
+          targetId: foundTarget.targetId,
+          candidates: restoredCandidates,
+          researchGoal: latest.researchGoal,
+          hasAiReport: Boolean(latest.aiReport),
+          aiReportGeneratedAt: latest.aiReport?.generatedAt ?? null,
+        })}`;
+        lastAutoSavedSignatureRef.current = restoredSig;
+        hasUserModifiedWorkspaceRef.current = false;
+
+        setSelectedTarget(foundTarget);
+        setCandidates(restoredCandidates);
+        setCustomGoal(latest.researchGoal || null);
+        setActiveCloudDocId(latest.source === 'cloud' ? latest.id : null);
+        setCurrentRun(
+          createInitialRun(
+            foundTarget,
+            restoredCandidates,
+            tasks,
+            t.agentLogs,
+            runCounter,
+            latest.researchId,
+            latest.aiReport ?? null,
+            null,
+            locale
+          )
+        );
+
+        const who = identityScope.displayUsername || identityScope.ownerEmail || 'User';
+        const restoredMsg =
+          locale === 'ja'
+            ? `「${who}」の前回研究記録を自動復元しました (${latest.targetSymbol} · ${latest.topCandidateName})`
+            : locale === 'en'
+              ? `Auto-restored latest session for "${who}" (${latest.targetSymbol} · ${latest.topCandidateName})`
+              : `已自动恢复「${who}」的上次研究记录 (${latest.targetSymbol} · ${latest.topCandidateName})`;
+        setSaveFeedback(restoredMsg);
+        setTimeout(() => setSaveFeedback((curr) => (curr === restoredMsg ? null : curr)), 5000);
+      } else {
+        pendingRestoreTriggerRef.current = false;
+      }
+    };
+
+    void hydrateIdentityContent();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, identityScope.scopeKey]);
 
   // Load persisted local chat turns & DMTA wet-lab assays when active researchId changes
   useEffect(() => {
@@ -489,10 +690,12 @@ export default function App() {
         currentRun.retrievedDocuments.length,
         Boolean(currentRun.aiReport),
         t.agentLogs,
-        currentRun.createdAt
+        currentRun.createdAt,
+        currentRun.vhtsSummary,
+        locale
       ),
     };
-  }, [currentRun, mpoConfig, t.agentLogs]);
+  }, [currentRun, mpoConfig, t.agentLogs, locale]);
 
   const handleUpdateWetLabMeasurements = useCallback(
     (next: WetLabMeasurement[]) => {
@@ -508,32 +711,97 @@ export default function App() {
     [currentRun.researchId, user, activeCloudDocId]
   );
 
+  const handleCancelWorkflow = useCallback(() => {
+    if (workflowAbortRef.current) {
+      workflowAbortRef.current.abort();
+      workflowAbortRef.current = null;
+    }
+    setIsRunningWorkflow(false);
+    setBatchProgress(null);
+  }, []);
+
   const executeWorkflow = useCallback(
     async (
       targetToRun: ProteinTarget,
       candidatesToRun: CandidateInputItem[],
-      tasksToRun: ResearchTaskFlags
+      tasksToRun: ResearchTaskFlags,
+      vhtsSummary?: VhtsSyncSummary | null
     ) => {
+      if (workflowAbortRef.current) {
+        workflowAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      workflowAbortRef.current = controller;
+
       setIsRunningWorkflow(true);
       setReportError(null);
       setActiveCloudDocId(null);
+      hasUserModifiedWorkspaceRef.current = true;
       const nextCounter = runCounter + 1;
       setRunCounter(nextCounter);
       const researchId = `RES-2026-${String(nextCounter).padStart(4, '0')}`;
+
+      const totalCount = candidatesToRun.length;
+      const showChunkedProgress = totalCount > 25;
+      const stageLabels =
+        locale === 'en'
+          ? [
+              'Parsing molecular graphs & descriptors',
+              'Running ESOL / Tox21 / Clinical MoA models',
+              'Finalizing multi-agent prioritization',
+            ]
+          : locale === 'ja'
+            ? [
+                '分子グラフと記述子を解析中',
+                'ESOL / Tox21 / 臨床作用機序を算出中',
+                'マルチエージェント順位付けを完了中',
+              ]
+            : [
+                '解析分子结构与理化描述符',
+                '执行 ESOL / Tox21 / 临床作用机制评估',
+                '汇总多代理排序与证据归档',
+              ];
+
+      if (showChunkedProgress) {
+        setBatchProgress({
+          completed: Math.min(totalCount, Math.max(1, Math.round(totalCount * 0.2))),
+          total: totalCount,
+          stage: stageLabels[0],
+        });
+        await new Promise((resolve) => window.setTimeout(resolve, 40));
+        if (controller.signal.aborted) return;
+        setBatchProgress({
+          completed: Math.min(totalCount, Math.max(1, Math.round(totalCount * 0.65))),
+          total: totalCount,
+          stage: stageLabels[1],
+        });
+      }
 
       try {
         const isBuiltin = PROTEIN_TARGETS.some((tItem) => tItem.targetId === targetToRun.targetId);
         const resp = await fetch('/api/predictions/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             targetId: targetToRun.targetId,
             customTarget: isBuiltin ? undefined : targetToRun,
             candidates: candidatesToRun,
           }),
         });
+        if (controller.signal.aborted) return;
+
+        if (showChunkedProgress) {
+          setBatchProgress({
+            completed: totalCount,
+            total: totalCount,
+            stage: stageLabels[2],
+          });
+        }
+
         if (resp.ok) {
           const data = await resp.json();
+          if (controller.signal.aborted) return;
           const createdAt = data.evaluatedAt ?? new Date().toISOString();
           const logs = buildAgentLogs(
             researchId,
@@ -542,7 +810,9 @@ export default function App() {
             data.retrievedDocuments.length,
             false,
             t.agentLogs,
-            createdAt
+            createdAt,
+            vhtsSummary,
+            locale
           );
           setCurrentRun({
             researchId,
@@ -553,21 +823,49 @@ export default function App() {
             agentLogs: logs,
             createdAt,
             aiReport: null,
+            vhtsSummary: vhtsSummary ?? null,
           });
         } else {
           setCurrentRun(
-            createInitialRun(targetToRun, candidatesToRun, tasksToRun, t.agentLogs, nextCounter)
+            createInitialRun(
+              targetToRun,
+              candidatesToRun,
+              tasksToRun,
+              t.agentLogs,
+              nextCounter,
+              undefined,
+              null,
+              vhtsSummary,
+              locale
+            )
           );
         }
-      } catch {
+      } catch (err: unknown) {
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          return;
+        }
         setCurrentRun(
-          createInitialRun(targetToRun, candidatesToRun, tasksToRun, t.agentLogs, nextCounter)
+          createInitialRun(
+            targetToRun,
+            candidatesToRun,
+            tasksToRun,
+            t.agentLogs,
+            nextCounter,
+            undefined,
+            null,
+            vhtsSummary,
+            locale
+          )
         );
       } finally {
-        setIsRunningWorkflow(false);
+        if (workflowAbortRef.current === controller) {
+          workflowAbortRef.current = null;
+          setIsRunningWorkflow(false);
+          setBatchProgress(null);
+        }
       }
     },
-    [runCounter, t.agentLogs]
+    [runCounter, t.agentLogs, locale]
   );
 
   const allAvailableTargets = useMemo(
@@ -575,14 +873,111 @@ export default function App() {
     [customTargets]
   );
 
+  const runVhtsAndOptionallySync = useCallback(
+    (params: {
+      source: 'builtin' | 'custom';
+      compounds: VhtsInputCompound[];
+      target: ProteinTarget;
+      autoSync: boolean;
+      syncLimit: number;
+      syncMode: 'replace' | 'append';
+      baseCandidates?: CandidateInputItem[];
+    }) => {
+      const t0 = performance.now();
+      const res = runVirtualHtsFunnel(params.compounds, params.target);
+      const durationMs = Math.max(18, Math.round(performance.now() - t0));
+      const syncedHits = selectVhtsWorkspaceSyncHits(res, params.syncLimit);
+
+      setVhtsSession({
+        source: params.source,
+        compounds: params.compounds,
+        result: res,
+        targetId: params.target.targetId,
+        durationMs,
+        syncLimit: params.syncLimit,
+        syncMode: params.syncMode,
+        syncedToWorkspace: params.autoSync && syncedHits.length > 0,
+      });
+
+      if (params.autoSync && syncedHits.length > 0) {
+        const existing = params.baseCandidates ?? candidates;
+        let nextCandidates: CandidateInputItem[];
+        if (params.syncMode === 'append') {
+          const seen = new Set(existing.map((c) => c.smiles));
+          const merged = [...existing];
+          for (const hit of syncedHits) {
+            if (merged.length >= 500) break;
+            if (!seen.has(hit.smiles)) {
+              seen.add(hit.smiles);
+              merged.push(hit);
+            }
+          }
+          nextCandidates = merged;
+        } else {
+          nextCandidates = syncedHits;
+        }
+
+        const vhtsSummary: VhtsSyncSummary = {
+          source: params.source,
+          targetId: params.target.targetId,
+          targetSymbol: params.target.symbol,
+          totalInputCount: res.totalInputCount,
+          validCount: res.points.length,
+          passedCount: res.passedCount,
+          clusterCount: res.clusterCount,
+          syncedCount: nextCandidates.length,
+          syncMode: params.syncMode,
+          durationMs,
+        };
+        setCandidates(nextCandidates);
+        void executeWorkflow(params.target, nextCandidates, tasks, vhtsSummary);
+      }
+
+      return { result: res, durationMs, syncedCount: syncedHits.length };
+    },
+    [candidates, executeWorkflow, tasks]
+  );
+
+  const handleRestoreDefaultCandidates = () => {
+    const presetCandidates =
+      DEFAULT_CANDIDATES_BY_TARGET[selectedTarget.targetId] ??
+      DEFAULT_CANDIDATES_BY_TARGET['TARGET-GCK'];
+    setCandidates(presetCandidates);
+    if (vhtsSession) {
+      setVhtsSession({ ...vhtsSession, syncedToWorkspace: false });
+    }
+    void executeWorkflow(selectedTarget, presetCandidates, tasks, null);
+  };
+
   const handleChangeTarget = (targetId: string) => {
     const found = allAvailableTargets.find((tItem) => tItem.targetId === targetId);
     if (!found) return;
-    const presetCandidates = DEFAULT_CANDIDATES_BY_TARGET[found.targetId] ?? candidates;
     setSelectedTarget(found);
-    setCandidates(presetCandidates);
     setCustomGoal(null);
-    executeWorkflow(found, presetCandidates, tasks);
+
+    if (vhtsSession) {
+      // Bi-directional linkage: re-screen loaded vHTS library against newly selected target
+      const shouldKeepSynced = vhtsSession.syncedToWorkspace || Boolean(currentRun.vhtsSummary);
+      const presetCandidates = DEFAULT_CANDIDATES_BY_TARGET[found.targetId] ?? candidates;
+      runVhtsAndOptionallySync({
+        source: vhtsSession.source,
+        compounds: vhtsSession.compounds,
+        target: found,
+        autoSync: shouldKeepSynced,
+        syncLimit: vhtsSession.syncLimit,
+        syncMode: vhtsSession.syncMode,
+        baseCandidates: presetCandidates,
+      });
+      if (!shouldKeepSynced) {
+        setCandidates(presetCandidates);
+        void executeWorkflow(found, presetCandidates, tasks, null);
+      }
+      return;
+    }
+
+    const presetCandidates = DEFAULT_CANDIDATES_BY_TARGET[found.targetId] ?? candidates;
+    setCandidates(presetCandidates);
+    void executeWorkflow(found, presetCandidates, tasks, null);
   };
 
   const handleLoadLiveTarget = (liveTarget: ProteinTarget) => {
@@ -592,7 +987,23 @@ export default function App() {
     ]);
     setSelectedTarget(liveTarget);
     setCustomGoal(null);
-    executeWorkflow(liveTarget, candidates, tasks);
+    if (vhtsSession) {
+      const shouldKeepSynced = vhtsSession.syncedToWorkspace || Boolean(currentRun.vhtsSummary);
+      runVhtsAndOptionallySync({
+        source: vhtsSession.source,
+        compounds: vhtsSession.compounds,
+        target: liveTarget,
+        autoSync: shouldKeepSynced,
+        syncLimit: vhtsSession.syncLimit,
+        syncMode: vhtsSession.syncMode,
+        baseCandidates: candidates,
+      });
+      if (!shouldKeepSynced) {
+        void executeWorkflow(liveTarget, candidates, tasks, null);
+      }
+      return;
+    }
+    void executeWorkflow(liveTarget, candidates, tasks, null);
   };
 
   const handleLoadDiscoveryIntoWorkspace = (
@@ -612,6 +1023,21 @@ export default function App() {
     setCustomGoal(goal || null);
     setActiveTab('workspace');
     void executeWorkflow(target, discoveredCandidates, tasks);
+  };
+
+  const handleRestoreSessionSnapshot = (snapshot: ResearchSessionSnapshot) => {
+    const isBuiltin = PROTEIN_TARGETS.some((item) => item.targetId === snapshot.target.targetId);
+    if (!isBuiltin) {
+      setCustomTargets((prev) => [
+        snapshot.target,
+        ...prev.filter((item) => item.targetId !== snapshot.target.targetId),
+      ]);
+    }
+    setSelectedTarget(snapshot.target);
+    setCandidates(snapshot.candidates);
+    setCustomGoal(snapshot.researchGoal || null);
+    setTasks(snapshot.tasks);
+    void executeWorkflow(snapshot.target, snapshot.candidates, snapshot.tasks);
   };
 
   const handleSaveDiscoveryRun = async (
@@ -714,7 +1140,7 @@ export default function App() {
     if (check.success === false) {
       return check.error;
     }
-    if (candidates.length >= 20) {
+    if (candidates.length >= 500) {
       return t.workspace.errors.maxCandidates;
     }
     if (candidates.some((c) => c.smiles === check.descriptors.canonicalSmiles)) {
@@ -733,7 +1159,7 @@ export default function App() {
 
   const handleBatchImportCandidates = (imported: CandidateInputItem[]) => {
     if (imported.length === 0) return;
-    const updated = [...candidates, ...imported].slice(0, 20);
+    const updated = [...candidates, ...imported].slice(0, 500);
     setCandidates(updated);
     executeWorkflow(selectedTarget, updated, tasks);
   };
@@ -743,6 +1169,13 @@ export default function App() {
     const updated = candidates.filter((c) => c.id !== id);
     setCandidates(updated);
     executeWorkflow(selectedTarget, updated, tasks);
+  };
+
+  const handleReplaceCandidates = (nextCandidates: CandidateInputItem[]) => {
+    if (nextCandidates.length === 0) return;
+    const bounded = nextCandidates.slice(0, 500);
+    setCandidates(bounded);
+    void executeWorkflow(selectedTarget, bounded, tasks, currentRun.vhtsSummary);
   };
 
   const handleToggleTask = (key: keyof ResearchTaskFlags) => {
@@ -824,6 +1257,7 @@ export default function App() {
 
   const handleSaveGuestLabel = (nextLabel: string) => {
     const saved = saveStoredGuestLabel(nextLabel);
+    pendingRestoreTriggerRef.current = true;
     setGuestLabel(saved);
     void recordServerAccessEvent(
       {
@@ -837,51 +1271,158 @@ export default function App() {
     );
   };
 
-  const handleSaveCurrentRun = async () => {
-    setIsSavingRun(true);
-    setSaveFeedback(null);
-    try {
-      if (user) {
-        const record = buildSavedRunFromActive(
-          localizedRun,
-          effectiveResearchGoal,
-          locale,
-          user.uid,
-          'cloud'
-        );
-        const saved = await saveCloudResearchRun(record);
-        setActiveCloudDocId(saved.id);
-        setSavedRuns((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
-        setSaveFeedback(adv.auth.savedCloudToast);
-      } else {
-        const record = buildSavedRunFromActive(
-          localizedRun,
-          effectiveResearchGoal,
-          locale,
-          'local-user',
-          'local'
-        );
-        const nextLocal = saveLocalRun(record);
-        setSavedRuns(nextLocal);
-        setSaveFeedback(adv.auth.savedLocalToast);
+  const persistWorkspaceRun = useCallback(
+    async (
+      runToPersist: ResearchProjectRun,
+      goalText: string,
+      options: { manual: boolean }
+    ) => {
+      if (runToPersist.evaluations.length === 0) return;
+
+      const rawSig = computeRunPersistenceSignature({
+        targetId: runToPersist.target.targetId,
+        candidates: runToPersist.evaluations.map((e) => ({ name: e.name, smiles: e.smiles })),
+        researchGoal: goalText,
+        hasAiReport: Boolean(runToPersist.aiReport),
+        aiReportGeneratedAt: runToPersist.aiReport?.generatedAt ?? null,
+        vhtsInputCount: runToPersist.vhtsSummary?.totalInputCount ?? null,
+        vhtsSyncedCount: runToPersist.vhtsSummary?.syncedCount ?? null,
+      });
+      const scopedSig = `${identityScope.scopeKey}::${rawSig}`;
+      if (!options.manual && scopedSig === lastAutoSavedSignatureRef.current) {
+        return;
       }
-      setTimeout(() => setSaveFeedback(null), 4000);
-    } catch {
-      // Fallback to local archive if Firestore write throws
-      const record = buildSavedRunFromActive(
-        localizedRun,
-        effectiveResearchGoal,
-        locale,
-        'local-user',
-        'local'
-      );
-      const nextLocal = saveLocalRun(record);
-      setSavedRuns(nextLocal);
-      setSaveFeedback(adv.auth.savedLocalToast);
-      setTimeout(() => setSaveFeedback(null), 4000);
-    } finally {
-      setIsSavingRun(false);
+
+      if (options.manual) {
+        setIsSavingRun(true);
+        setSaveFeedback(null);
+      }
+
+      const ownerMeta = {
+        ownerEmail: identityScope.ownerEmail,
+        ownerDisplayName: identityScope.displayUsername || null,
+      };
+
+      try {
+        let primarySaved: SavedResearchRun;
+
+        if (user?.emailVerified) {
+          const cloudRecord = buildSavedRunFromActive(
+            runToPersist,
+            goalText,
+            locale,
+            user.uid,
+            'cloud',
+            undefined,
+            ownerMeta
+          );
+          try {
+            primarySaved = await saveCloudResearchRun(cloudRecord);
+            setActiveCloudDocId(primarySaved.id);
+          } catch {
+            primarySaved = { ...cloudRecord, source: 'local' };
+          }
+
+          // Mirror to server persistent DB so Admin Console unifies Firestore + Server DB
+          const serverMirrored = await saveServerWorkspaceRun(
+            primarySaved,
+            user,
+            '',
+            rawSig
+          );
+          if (primarySaved.source !== 'cloud' && serverMirrored) {
+            primarySaved = serverMirrored;
+          }
+          saveLocalRun(primarySaved, identityScope.localStorageSuffix);
+        } else if (identityScope.displayUsername) {
+          const serverRecord = buildSavedRunFromActive(
+            runToPersist,
+            goalText,
+            locale,
+            `guest_${identityScope.localStorageSuffix}`,
+            'server',
+            undefined,
+            ownerMeta
+          );
+          const savedToServer = await saveServerWorkspaceRun(
+            serverRecord,
+            null,
+            identityScope.displayUsername,
+            rawSig
+          );
+          primarySaved = savedToServer ?? { ...serverRecord, source: 'local' };
+          saveLocalRun(primarySaved, identityScope.localStorageSuffix);
+        } else {
+          const localRecord = buildSavedRunFromActive(
+            runToPersist,
+            goalText,
+            locale,
+            'local-user',
+            'local',
+            undefined,
+            ownerMeta
+          );
+          primarySaved = localRecord;
+          saveLocalRun(primarySaved, identityScope.localStorageSuffix);
+        }
+
+        lastAutoSavedSignatureRef.current = scopedSig;
+        setSavedRuns((prev) => mergeSavedResearchRuns([primarySaved], prev, 100));
+
+        const toast =
+          primarySaved.source === 'cloud'
+            ? options.manual
+              ? adv.auth.savedCloudToast
+              : locale === 'ja'
+                ? 'クラウドDBへ自動保存しました'
+                : locale === 'en'
+                  ? 'Auto-saved to Cloud Firestore'
+                  : '已自动保存至云端数据库'
+            : primarySaved.source === 'server'
+              ? locale === 'ja'
+                ? `データベースに自動保存しました (${identityScope.displayUsername})`
+                : locale === 'en'
+                  ? `Auto-saved to database (${identityScope.displayUsername})`
+                  : `结果已自动保存至数据库 (${identityScope.displayUsername})`
+              : options.manual
+                ? adv.auth.savedLocalToast
+                : locale === 'ja'
+                  ? 'ローカル履歴に自動保存しました'
+                  : locale === 'en'
+                    ? 'Auto-saved to local history'
+                    : '结果已自动保存至本地缓存';
+
+        setSaveFeedback(toast);
+        setTimeout(() => setSaveFeedback((curr) => (curr === toast ? null : curr)), 4000);
+      } finally {
+        if (options.manual) {
+          setIsSavingRun(false);
+        }
+      }
+    },
+    [adv.auth.savedCloudToast, adv.auth.savedLocalToast, identityScope, locale, user]
+  );
+
+  // Debounced automatic persistence whenever user completes a workflow run or AI report
+  useEffect(() => {
+    if (!authReady || isRunningWorkflow || !hasUserModifiedWorkspaceRef.current) {
+      return;
     }
+    const timer = window.setTimeout(() => {
+      void persistWorkspaceRun(localizedRun, effectiveResearchGoal, { manual: false });
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [
+    authReady,
+    isRunningWorkflow,
+    localizedRun,
+    effectiveResearchGoal,
+    persistWorkspaceRun,
+  ]);
+
+  const handleSaveCurrentRun = async () => {
+    hasUserModifiedWorkspaceRef.current = true;
+    await persistWorkspaceRun(localizedRun, effectiveResearchGoal, { manual: true });
   };
 
   const handleRestoreRun = (saved: SavedResearchRun) => {
@@ -891,6 +1432,16 @@ export default function App() {
       saved.candidates.length > 0
         ? saved.candidates
         : DEFAULT_CANDIDATES_BY_TARGET[foundTarget.targetId] ?? candidates;
+    const restoredSig = `${identityScope.scopeKey}::${computeRunPersistenceSignature({
+      targetId: foundTarget.targetId,
+      candidates: restoredCandidates,
+      researchGoal: saved.researchGoal,
+      hasAiReport: Boolean(saved.aiReport),
+      aiReportGeneratedAt: saved.aiReport?.generatedAt ?? null,
+    })}`;
+    lastAutoSavedSignatureRef.current = restoredSig;
+    hasUserModifiedWorkspaceRef.current = false;
+
     setSelectedTarget(foundTarget);
     setCandidates(restoredCandidates);
     setCustomGoal(saved.researchGoal);
@@ -903,7 +1454,9 @@ export default function App() {
         t.agentLogs,
         runCounter,
         saved.researchId,
-        saved.aiReport ?? null
+        saved.aiReport ?? null,
+        null,
+        locale
       )
     );
     setActiveTab('workspace');
@@ -911,14 +1464,32 @@ export default function App() {
 
   const handleDeleteRun = async (saved: SavedResearchRun) => {
     if (saved.source === 'cloud' && user) {
-      await deleteCloudResearchRun(saved.id);
-      setSavedRuns((prev) => prev.filter((r) => r.id !== saved.id));
-    } else {
-      const nextLocal = deleteLocalRun(saved.id);
-      setSavedRuns((prev) => {
-        const cloudOnly = prev.filter((r) => r.source === 'cloud');
-        return [...cloudOnly, ...nextLocal];
-      });
+      await deleteCloudResearchRun(saved.id).catch(() => {});
+    }
+    if (saved.source === 'server' || saved.source === 'cloud') {
+      await deleteServerWorkspaceRun(saved.id, user, identityScope.displayUsername).catch(() => {});
+    }
+    deleteLocalRun(saved.id, identityScope.localStorageSuffix);
+    setSavedRuns((prev) => prev.filter((r) => r.id !== saved.id));
+  };
+
+  const handleUpdateRunMetadata = async (saved: SavedResearchRun, patch: RunMetadataPatch) => {
+    const clean = sanitizeRunMetadataPatch(patch);
+    const nowIso = new Date().toISOString();
+    setSavedRuns((prev) =>
+      prev.map((r) => (r.id === saved.id ? { ...r, ...clean, updatedAtIso: nowIso } : r))
+    );
+    updateLocalRunMetadata(saved.id, clean, identityScope.localStorageSuffix);
+    if (saved.source === 'cloud' && user?.emailVerified) {
+      await updateCloudRunMetadata(saved.id, clean).catch(() => {});
+    }
+    if (saved.source === 'server' || saved.source === 'cloud' || identityScope.displayUsername) {
+      await updateServerWorkspaceRunMetadata(
+        saved.id,
+        clean,
+        user,
+        identityScope.displayUsername
+      ).catch(() => {});
     }
   };
 
@@ -967,9 +1538,14 @@ export default function App() {
           prev.retrievedDocuments.length,
           true,
           t.agentLogs,
-          prev.createdAt
+          prev.createdAt,
+          prev.vhtsSummary,
+          locale
         ),
       }));
+
+      // Mark modified so auto-save persists the AI report into DB even if not yet saved
+      hasUserModifiedWorkspaceRef.current = true;
 
       // If this run is already synced in Cloud Firestore, attach the report automatically
       if (user && activeCloudDocId) {
@@ -1248,6 +1824,47 @@ export default function App() {
     </div>
   );
 
+  const [activeShareId, setActiveShareId] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const raw = params.get('share')?.trim() ?? '';
+      return /^SHR-[a-fA-F0-9]{8,24}$/.test(raw) ? raw : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const handleOpenSharePreview = useCallback((shareId: string) => {
+    setActiveShareId(shareId);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('share', shareId);
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore history restrictions
+    }
+  }, []);
+
+  const handleExitShareMode = useCallback(() => {
+    setActiveShareId(null);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('share');
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore history restrictions
+    }
+  }, []);
+
+  if (activeShareId) {
+    return (
+      <SharedSnapshotReadOnlyView
+        shareId={activeShareId}
+        onExitShareMode={handleExitShareMode}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#0F172A]">
       <TopBar
@@ -1257,6 +1874,7 @@ export default function App() {
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         isRunning={isRunningWorkflow}
         user={user}
+        guestLabel={guestLabel}
         onSignInGoogle={handleSignInGoogle}
         savedRunCount={savedRuns.length}
       />
@@ -1283,12 +1901,17 @@ export default function App() {
             onAddCandidate={handleAddCandidate}
             onBatchImportCandidates={handleBatchImportCandidates}
             onRemoveCandidate={handleRemoveCandidate}
+            onReplaceCandidates={handleReplaceCandidates}
             researchGoal={effectiveResearchGoal}
             onChangeResearchGoal={setCustomGoal}
             tasks={tasks}
             onToggleTask={handleToggleTask}
-            onRunWorkflow={() => executeWorkflow(selectedTarget, candidates, tasks)}
+            onRunWorkflow={() =>
+              executeWorkflow(selectedTarget, candidates, tasks, currentRun.vhtsSummary)
+            }
             isRunning={isRunningWorkflow}
+            batchProgress={batchProgress}
+            onCancelWorkflow={handleCancelWorkflow}
             onSaveRun={handleSaveCurrentRun}
             isSavingRun={isSavingRun}
             saveFeedback={saveFeedback}
@@ -1297,6 +1920,16 @@ export default function App() {
             onInspectMolecule={handleInspectMolecule}
             onPinMolecule={handlePinMolecule}
             pinnedSmilesSet={pinnedSmilesSet}
+            onRestoreSessionSnapshot={handleRestoreSessionSnapshot}
+            vhtsSession={vhtsSession}
+            onRunVhtsScreening={(payload) =>
+              runVhtsAndOptionallySync({
+                ...payload,
+                target: selectedTarget,
+              })
+            }
+            onRestoreDefaultCandidates={handleRestoreDefaultCandidates}
+            wetLabMeasurements={wetLabMeasurements}
           />
         )}
 
@@ -1391,11 +2024,15 @@ export default function App() {
               saveFeedback={saveFeedback}
               onRestoreRun={handleRestoreRun}
               onDeleteRun={handleDeleteRun}
+              onUpdateRunMetadata={handleUpdateRunMetadata}
               onImportBundle={handleImportBundle}
               pipelineItems={pipelineItems}
               onPromoteActiveLead={handlePromoteActiveRunLead}
               onUpdatePipelineItem={handleUpdatePipelineItem}
               onArchivePipelineItem={handleArchivePipelineItem}
+              guestLabel={guestLabel}
+              wetLabMeasurements={wetLabMeasurements}
+              onPreviewShareId={handleOpenSharePreview}
             />
           </Suspense>
         )}
@@ -1425,6 +2062,7 @@ export default function App() {
               onSignOut={handleSignOut}
               onSaveGuestLabel={handleSaveGuestLabel}
               onGoToWorkspace={() => setActiveTab('workspace')}
+              onInspectSavedRun={handleRestoreRun}
             />
           </Suspense>
         )}

@@ -4,6 +4,73 @@ All notable updates to **旺财工作室 · DrugDiscovery AI Platform** are docu
 
 ---
 
+## [v1.24.0] — 2026-12-16 08:15 PST
+
+### Added & Enhanced
+- **Target-Mechanism (MoA) Pharmacology Scoring & GCK Glucose-Dependence Kinetics Engine (`src/scientific/targetMechanismEngine.ts`, `src/scientific/predictions.ts`, `src/scientific/inferenceEngine.ts`)**:
+  - Resolves the classic PhysChem-only (`ESOL`/`Lipinski`) ranking blind spot where failed 1st-generation full GKAs (`Piragliatin`) previously outscored approved `Dorzagliatin`.
+  - Computes SMILES-driven sigmoidal Hill allosteric kinetics (`S0.5`, Hill cooperativity `nH`, `Vmax`, 4 mM fasting fold-activation vs WT, Glucose-Dependence Index `GDI`, hypoglycemia incidence %, and 52-week durability horizon) plus a low-glucose `3–5 mM` hyper-activation safety veto gate, achieving 100% concordance with real-world GKA clinical outcomes (`#1 Dorzagliatin > #2 TTP399 > #3 Piragliatin > #4 Globalagliatin`) and integrating `target_moa` into SHAP score attribution.
+- **Interactive GCK Glucose-Dependence Kinetics & Clinical Alignment Lab (`src/components/TargetMechanismKineticsCard.tsx`, `ResearchWorkspace.tsx`, `PredictionDashboard.tsx`)**:
+  - Plots multi-candidate 1–20 mM glucose-velocity sigmoidal curves against Wild-Type GCK with shaded 3–5 mM Hypoglycemia Danger vs 10–15 mM Postprandial Target bands, an interactive 2–18 mM live glucose probe slider, a transparent side-by-side `PhysChem-Only Rank vs MoA-Calibrated Rank vs Clinical Reality` comparison table, and 1-click injection of historical Merck Phase II failure `MK-0941`.
+
+---
+
+## [v1.23.0] — 2026-12-15 17:00 PST
+
+### Added & Enhanced
+- **Virtual Patient Cohort Clinical Efficacy Simulator (`src/scientific/v123Engine.ts`, `src/components/ClinicalEfficacyWaterfallCard.tsx`, `PredictionDashboard.tsx`, `DiscoveryAutopilotView.tsx`)**:
+  - Deterministic N=40 virtual patient cohort model driven by free IC90 coverage, potency, and therapeutic index across Oncology (RECIST 1.1 Tumor Shrinkage Waterfall CR/PR/SD/PD + Kaplan-Meier PFS vs SoC & Hazard Ratio), Metabolic/T2DM (ΔHbA1c Waterfall + 24-week glycemic durability curve vs SoC), and Antiviral (Day-5 Δlog10 viral load Waterfall + clinical recovery curve vs SoC), with Low / Target RP2D / High dose tiers and Biomarker-Enriched toggle quantifying ORR vs Grade ≥3 AE tradeoffs.
+- **Global Market Access, Net Pricing & 10-Year Peak Sales / LoE Revenue Model (`src/scientific/v123Engine.ts`, `src/components/CommercialAccessCard.tsx`)**:
+  - Interactive regional market presets (`US Commercial`, `EU5 HTA`, `China NRDL 国谈`) with live annual net price, target peak share, and launch year (`2028–2031`) controls calculating Peak Sales ($M), 10-year cumulative net revenue, payer access tier, and a 10-year SVG bar chart contrasting exclusivity ramp against post-LoE patent-cliff generic erosion.
+- **3D Conformational Strain Energy, IMHB & Chameleonic Permeability Lab (`src/scientific/v123Engine.ts`, `src/components/ConformationImhbCard.tsx`)**:
+  - Switches between Aqueous (`Water ε=78`) and Lipid Membrane (`CHCl3 ε=4.8`) dielectric media to compare exposed TPSA vs IMHB-shielded effective eTPSA (`ΔTPSA`), detect 5-/6-membered intramolecular hydrogen bond ring motifs, score Chameleonicity Index (`0–100`), and break down bioactive conformational torsional strain energy (`kcal/mol`).
+- **Dashboard Consolidation, Live Card Quick-Filter & Full Trilingual Dynamic Guidance (`PredictionDashboard.tsx`, `DiscoveryAutopilotView.tsx`, `RoleFocusBar.tsx`, `ModalityDesignLabCard.tsx`, `SteadyStatePkCard.tsx`, `GlobalRegulatoryCard.tsx`)**:
+  - Consolidated legacy duplicate `ModalityLabCard` and `MmpActivityCliffCard` instances, added a real-time keyword quick-filter bar with match counts and empty-state reset inside `RoleFocusBar`, and localized all dynamic PROTAC/ADC, Steady-State PK, and Global Regulatory guidance bullets cleanly across `zh`, `ja`, and `en`.
+
+---
+
+## [v1.22.0] — 2026-12-14 23:10 PST
+
+### Added & Enhanced
+- **Next-Gen Modality Lab: bRo5 PROTAC Degrader & ADC Linker-Payload (`src/scientific/v122Engine.ts`, `src/components/ModalityDesignLabCard.tsx`, `PredictionDashboard.tsx`, `DiscoveryAutopilotView.tsx`)**:
+  - Interactive PROTAC chimera evaluator (`CRBN`/`VHL` E3 ligases, `Rigid Piperazine`/`PEG`/`Alkyl` linkers, 4–16 atom length slider) computing AbbVie MPS bRo5 oral absorption score, 5-axis bRo5 guardrails, ternary cooperativity `α`, hook-effect window, and `DC50`/`Dmax`, paired with an ADC Linker-Payload mode (`DAR 2/4/6/8`, `Val-Cit-PAB`/`Disulfide`/`SMCC`) predicting HIC hydrophobicity aggregation risk, bystander permeability, and plasma stability.
+- **Multi-Dose Steady-State PK & Missed-Dose Simulator (`src/scientific/v122Engine.ts`, `src/components/SteadyStatePkCard.tsx`)**:
+  - 7–14 day linear superposition PK model across `QD`/`BID`/`QW` regimens and `PO`/`IV`/`SC` routes with toggles for Day-1 `2×` loading dose and Day-4 missed-dose forgiveness, plotting dual baseline/active free concentration curves against `IC90` and `IC50` target thresholds with steady-state peak/trough ratio, accumulation `R`, and `Time > IC90%`.
+- **Global Competitive Landscape & FDA / NMPA / EMA Accelerated Pathways (`src/scientific/v122Engine.ts`, `src/components/GlobalRegulatoryCard.tsx`)**:
+  - Maps target-specific clinical/approved benchmarks and patent cliff windows, derives First-in-Class / Best-in-Class differentiation pillars, and evaluates eligibility across `FDA Fast Track`, `FDA Breakthrough Therapy (BTD)`, `FDA Orphan Drug`, `NMPA 突破性治疗品种`, and `EMA PRIME` with estimated review months saved.
+- **Batch SAR Activity Cliff (SALI) Analyzer, Portfolio Bubble Leader-Line Polish & Portable Session JSON Archive (`src/components/SarActivityCliffCard.tsx`, `src/components/PortfolioMatrixCard.tsx`, `src/components/ResearchWorkspace.tsx`, `src/App.tsx`)**:
+  - Computes pairwise Morgan ECFP4 Tanimoto similarity vs property jumps (`Composite MPO`, `ESOL LogS`, `Tox21 Risk %`) with SALI scatter & structural driver tables; upgrades the Portfolio Bubble Matrix with radial fan-out leader lines for dense asset clusters; and adds 1-click Research Session JSON export and validated import/restore in the Workspace header.
+
+---
+
+## [v1.21.0] — 2026-12-14 20:15 PST
+
+### Added & Enhanced
+- **Clinical Pharmacology: Food Effect & Renal/Hepatic Impairment Dosing Lab (`src/scientific/v121Engine.ts`, `src/components/FoodEffectSpecialPopCard.tsx`, `PredictionDashboard.tsx`, `DiscoveryAutopilotView.tsx`)**:
+  - Models 24h Fasted vs High-Fat Fed plasma exposure curves linked to BCS class & FeSSIF/FaSSIF solubility, derives hepatic (`fm`) vs renal (`fe`) clearance splits, computes exposure fold-changes and recommended QD dosing across 6 cohorts (`Normal`, `Child-Pugh A/B/C`, `CKD Stage 3–5`), and drafts FDA/NMPA Section 2 & 8 dosing label text.
+- **ICH S10 Phototoxicity & ICH S5 Reproductive/EFD Safety Lab (`src/scientific/v121Engine.ts`, `src/components/IchS10S5SafetyCard.tsx`)**:
+  - Scans 290–700 nm UV chromophores, plots simulated UV-Vis absorption spectra (260–500 nm) against the statutory `1,000 L/mol·cm` ICH S10 waiver line, evaluates ocular melanin binding & passive placental transfer ratios, detects teratogenic/oncology EFD alerts, and calculates WOCBP & male partner contraception washout days (`5 × t1/2 + safety buffer`).
+- **Companion Diagnostics (CDx) & Patient Stratification Screening Funnel (`src/scientific/v121Engine.ts`, `src/components/CdxScreeningFunnelCard.tsx`, `src/scientific/v114Engine.ts`, `ClinicalTrialsPreIndCard.tsx`)**:
+  - Interactive 5-stage clinical enrollment funnel with live assay modality switching (`Tissue NGS` / `Liquid ctDNA` / `RT-PCR / IHC`), target enrolled `N` & site count sliders, screen-failure rate, total diagnostic budget, enrollment duration, and automatic sync of all 3 v1.21.0 summaries into exported Pre-IND Markdown dossiers.
+- **Printable Executive PDF Dossier & Cross-Project Portfolio Bubble Matrix (`src/components/PrintableDossierModal.tsx`, `src/components/PortfolioMatrixCard.tsx`, `ResearchHistoryView.tsx`, `src/index.css`)**:
+  - Adds a 1-click print-isolated Executive Pre-IND Dossier modal (with 2D structure, full KPIs, PBPK/DDI/Food/DILI/ICH M7/S10/S5/CDx synthesis, `Print / Save as PDF`, and standalone `.html` download) plus an interactive TPP Readiness vs Clinical Risk vs eNPV Portfolio Bubble Matrix in the History & Compare workspace.
+
+---
+
+## [v1.20.0] — 2026-12-14 19:00 PST
+
+### Added & Enhanced
+- **Multi-Organ PBPK Tissue Partitioning ($K_p / K_{p,uu}$) & Pfizer CNS-MPO Lab (`src/scientific/v120Engine.ts`, `src/components/PbpkTissueCnsCard.tsx`, `PredictionDashboard.tsx`, `DiscoveryAutopilotView.tsx`)**:
+  - Computes Rodgers-Rowland total/unbound tissue partitioning across 6 organs (`Brain`, `Liver`, `Solid Tumor / Target`, `Lung`, `Heart`, `Kidney`), 6-component Pfizer CNS-MPO (0–6 scale), $K_{p,uu,\text{brain}}$, human $V_{ss}$, phospholipidosis screening, and an interactive 24h plasma vs organ unbound exposure SVG curve with $\text{IC}_{50}/\text{IC}_{90}$ coverage hours.
+- **ICH M7 Mutagenic Impurity & Nitrosamine (NDSRI / CPCA) Compliance Lab (`src/scientific/v120Engine.ts`, `src/components/IchM7NitrosamineCard.tsx`)**:
+  - Scans secondary/tertiary cyclic and aliphatic amines, anilines, and alkylating reagents; applies FDA/EMA CPCA Categories 1–5 to derive daily Acceptable Intake (`AI: 26.5–1500 ng/day`), exact API specification limits (`ppm = AI / MDD`), 10% control thresholds, ICH M7 Class 1–5 purge factor tables, and nitrite-scavenger CMC checklists.
+- **Reactive Metabolite (GSH/KCN Trapping) & Idiosyncratic DILI (DILI-Sim / BSEP) Risk Matrix (`src/scientific/v120Engine.ts`, `src/components/ReactiveMetaboliteDiliCard.tsx`, `src/scientific/v114Engine.ts`, `ClinicalTrialsPreIndCard.tsx`)**:
+  - Flags classic bioactivation alerts (furan/thiophene, Michael acceptors, aniline quinoneimines, acyl-glucuronides, cyclic iminium ions, MDP, nitroaromatics), plots the calibrated 2D FDA Rule-of-Two DILI-Sim quadrant SVG against 6 clinical drug benchmarks, quantifies daily covalent body burden & BSEP $\text{IC}_{50}$, and auto-synchronizes all 3 v1.20.0 summaries into exported Pre-IND Markdown dossiers.
+- **Role / Discipline Focus Workspace Switcher (`src/components/RoleFocusBar.tsx`)**:
+  - Adds a persistent 5-role discipline switcher (`All` / `MedChem & SAR` / `DMPK & Safety` / `CMC & Patent` / `Clinical & BD`) across Predictions and AI Discovery dashboards, dynamically synchronizing with the Sticky Section TOC Navigator to eliminate long-scroll fatigue.
+
+---
+
 ## [v1.19.0] — 2026-12-14 18:15 PST
 
 ### Added & Enhanced

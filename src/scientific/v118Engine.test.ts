@@ -78,7 +78,7 @@ test('buildExecutiveBriefingDeck aggregates all 6 slides and exports clean Markd
   const md = exportExecutiveBriefingMarkdown(deck);
   assert.ok(md.includes('Slide 1'));
   assert.ok(md.includes('Slide 6'));
-  assert.ok(/Platform v1\.1[89]\.0/.test(md));
+  assert.ok(/Platform v1\.\d+\.0/.test(md));
 });
 
 test('V118_COPY has exact nested key parity across zh, ja, and en', () => {

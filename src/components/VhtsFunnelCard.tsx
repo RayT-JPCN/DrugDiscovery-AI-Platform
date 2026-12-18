@@ -1,18 +1,56 @@
-import React, { useMemo, useState } from 'react';
-import { Filter, Layers, Pin, Play, Plus, Upload } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  CheckCircle2,
+  FileUp,
+  Filter,
+  Layers,
+  Link2,
+  Pin,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { V117_COPY } from '../i18n/v117Translations';
 import type { ProteinTarget } from '../scientific/types';
 import {
+  formatVhtsLibraryAsSmilesText,
   generateCuratedVhtsLibrary,
   parseCustomVhtsText,
   runVirtualHtsFunnel,
   type VhtsChemicalSpacePoint,
+  type VhtsInputCompound,
   type VhtsScreeningResult,
 } from '../scientific/v117Engine';
 
+export interface LiftedVhtsSession {
+  source: 'builtin' | 'custom';
+  compounds: VhtsInputCompound[];
+  result: VhtsScreeningResult;
+  targetId: string;
+  durationMs: number;
+  syncLimit: number;
+  syncMode: 'replace' | 'append';
+  syncedToWorkspace: boolean;
+}
+
 interface VhtsFunnelCardProps {
   target: ProteinTarget;
+  allTargets?: ProteinTarget[];
+  onChangeTarget?: (targetId: string) => void;
+  vhtsSession?: LiftedVhtsSession | null;
+  onRunVhtsScreening?: (payload: {
+    source: 'builtin' | 'custom';
+    compounds: VhtsInputCompound[];
+    autoSync: boolean;
+    syncLimit: number;
+    syncMode: 'replace' | 'append';
+  }) => { result: VhtsScreeningResult; durationMs: number; syncedCount: number };
+  onRestoreDefaultCandidates?: () => void;
   onAddCandidate: (name: string, smiles: string) => string | null;
   onPinMolecule?: (item: {
     name: string;
@@ -25,6 +63,11 @@ interface VhtsFunnelCardProps {
 
 export const VhtsFunnelCard: React.FC<VhtsFunnelCardProps> = ({
   target,
+  allTargets,
+  onChangeTarget,
+  vhtsSession,
+  onRunVhtsScreening,
+  onRestoreDefaultCandidates,
   onAddCandidate,
   onPinMolecule,
   pinnedSmilesSet,
@@ -32,27 +75,102 @@ export const VhtsFunnelCard: React.FC<VhtsFunnelCardProps> = ({
   const { locale } = useI18n();
   const copy = V117_COPY[locale].vhtsFunnel;
 
-  const [result, setResult] = useState<VhtsScreeningResult | null>(null);
+  const [localResult, setLocalResult] = useState<VhtsScreeningResult | null>(null);
   const [showCustomInput, setShowCustomInput] = useState(false);
   const [customText, setCustomText] = useState('');
+  const [autoSync, setAutoSync] = useState(true);
+  const [syncLimit, setSyncLimit] = useState<number>(vhtsSession?.syncLimit ?? 12);
+  const [syncMode, setSyncMode] = useState<'replace' | 'append'>(
+    vhtsSession?.syncMode ?? 'replace'
+  );
   const [selectedPoint, setSelectedPoint] = useState<VhtsChemicalSpacePoint | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const result = vhtsSession?.result ?? localResult;
+  const activeSelectedPoint =
+    selectedPoint && result?.points.some((p) => p.id === selectedPoint.id)
+      ? selectedPoint
+      : (result?.topClusterHits[0] ?? result?.points[0] ?? null);
+
+  const parsedCustomPreview = useMemo(
+    () => (customText.trim() ? parseCustomVhtsText(customText) : []),
+    [customText]
+  );
+
+  const executeVhts = (source: 'builtin' | 'custom', compounds: VhtsInputCompound[]) => {
+    if (compounds.length === 0) return;
+    if (onRunVhtsScreening) {
+      const outcome = onRunVhtsScreening({
+        source,
+        compounds,
+        autoSync,
+        syncLimit,
+        syncMode,
+      });
+      setSelectedPoint(outcome.result.topClusterHits[0] ?? outcome.result.points[0] ?? null);
+      setToastMsg(null);
+      return;
+    }
+    const res = runVirtualHtsFunnel(compounds, target);
+    setLocalResult(res);
+    setSelectedPoint(res.topClusterHits[0] ?? res.points[0] ?? null);
+    setToastMsg(null);
+  };
 
   const handleRunBuiltin = () => {
     const library = generateCuratedVhtsLibrary(120);
-    const res = runVirtualHtsFunnel(library, target);
-    setResult(res);
-    setSelectedPoint(res.topClusterHits[0] ?? null);
-    setToastMsg(null);
+    executeVhts('builtin', library);
   };
 
   const handleRunCustom = () => {
     const parsed = parseCustomVhtsText(customText);
     if (parsed.length === 0) return;
-    const res = runVirtualHtsFunnel(parsed, target);
-    setResult(res);
-    setSelectedPoint(res.topClusterHits[0] ?? null);
-    setToastMsg(null);
+    executeVhts('custom', parsed);
+  };
+
+  const handleSyncNow = () => {
+    if (!vhtsSession || !onRunVhtsScreening) return;
+    const outcome = onRunVhtsScreening({
+      source: vhtsSession.source,
+      compounds: vhtsSession.compounds,
+      autoSync: true,
+      syncLimit,
+      syncMode,
+    });
+    setSelectedPoint(outcome.result.topClusterHits[0] ?? outcome.result.points[0] ?? null);
+    setToastMsg(
+      locale === 'en'
+        ? `Synced Top ${outcome.syncedCount} hits to Workspace, Ranking & Agent Trace`
+        : locale === 'ja'
+          ? `Top ${outcome.syncedCount} 件をワークスペース・順位・実行トレースへ同期しました`
+          : `已同步 Top ${outcome.syncedCount} 条代表命中分子至上方工作台、排序与执行追踪`
+    );
+    setTimeout(() => setToastMsg(null), 3200);
+  };
+
+  const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const text = await file.text();
+    setCustomText(text);
+    setShowCustomInput(true);
+  };
+
+  const handleLoadSample300 = () => {
+    const sample = generateCuratedVhtsLibrary(300);
+    setCustomText(formatVhtsLibraryAsSmilesText(sample));
+    setShowCustomInput(true);
+  };
+
+  const handleJumpToWorkspace = () => {
+    const el = document.getElementById('workspace-agent-trace');
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const clusterLegend = useMemo(() => {
@@ -77,22 +195,52 @@ export const VhtsFunnelCard: React.FC<VhtsFunnelCardProps> = ({
     setTimeout(() => setToastMsg(null), 2800);
   };
 
+  const needsManualSync =
+    Boolean(vhtsSession) &&
+    (!vhtsSession!.syncedToWorkspace ||
+      vhtsSession!.syncLimit !== syncLimit ||
+      vhtsSession!.syncMode !== syncMode);
+
   return (
     <section
       id="sec-vhts-funnel"
       data-testid="vhts-funnel-card"
       className="bg-white border border-slate-200 rounded-xl p-5 space-y-5 scroll-mt-24"
     >
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
+      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             <Filter className="w-4 h-4 text-blue-700 shrink-0" />
             <h2 className="text-base font-bold text-slate-900">{copy.title}</h2>
+            <span
+              data-testid="vhts-linked-target-pill"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[11px] font-mono font-semibold text-blue-800"
+            >
+              <Link2 className="w-3 h-3 shrink-0" />
+              <span>
+                {copy.linkedTargetLabel}: {target.symbol}
+              </span>
+            </span>
           </div>
-          <p className="text-xs text-slate-600 mt-1">{copy.subtitle}</p>
+          <p className="text-xs text-slate-600">{copy.subtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {allTargets && allTargets.length > 0 && onChangeTarget && (
+            <select
+              aria-label={copy.linkedTargetLabel}
+              data-testid="vhts-target-select"
+              value={target.targetId}
+              onChange={(e) => onChangeTarget(e.target.value)}
+              className="h-9 px-2.5 rounded-lg text-xs font-medium bg-white border border-slate-300 text-slate-800 focus:outline-none focus:border-blue-600 cursor-pointer"
+            >
+              {allTargets.map((item) => (
+                <option key={item.targetId} value={item.targetId}>
+                  {item.symbol}
+                </option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             data-testid="vhts-custom-toggle-btn"
@@ -114,27 +262,186 @@ export const VhtsFunnelCard: React.FC<VhtsFunnelCardProps> = ({
         </div>
       </div>
 
+      {/* Workspace Auto-Sync Control Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-xs">
+        <label className="inline-flex items-center gap-2 text-slate-800 font-medium cursor-pointer">
+          <input
+            type="checkbox"
+            data-testid="vhts-autosync-checkbox"
+            checked={autoSync}
+            onChange={(e) => setAutoSync(e.target.checked)}
+            className="rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer"
+          />
+          <span>{copy.autoSyncLabel}</span>
+        </label>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] text-slate-500">{copy.syncLimitLabel}</span>
+          <select
+            aria-label={copy.syncLimitLabel}
+            data-testid="vhts-sync-limit-select"
+            value={syncLimit}
+            onChange={(e) => setSyncLimit(Number(e.target.value))}
+            className="h-7 px-2 rounded border border-slate-300 bg-white text-xs font-mono text-slate-800"
+          >
+            <option value={8}>Top 8</option>
+            <option value={12}>Top 12</option>
+            <option value={20}>Top 20</option>
+            <option value={50}>Top 50</option>
+            <option value={100}>Top 100</option>
+            <option value={300}>Top 300</option>
+            <option value={500}>
+              {locale === 'ja' ? '全件同期 (≤500)' : locale === 'en' ? 'All (≤500)' : '全部同步 (≤500)'}
+            </option>
+          </select>
+
+          <select
+            aria-label="Sync mode"
+            data-testid="vhts-sync-mode-select"
+            value={syncMode}
+            onChange={(e) => setSyncMode(e.target.value as 'replace' | 'append')}
+            className="h-7 px-2 rounded border border-slate-300 bg-white text-xs text-slate-800"
+          >
+            <option value="replace">{copy.syncModeReplace}</option>
+            <option value="append">{copy.syncModeAppend}</option>
+          </select>
+        </div>
+      </div>
+
       {showCustomInput && (
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="vhts-upload-file-btn"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 cursor-pointer"
+              >
+                <FileUp className="w-3.5 h-3.5 text-blue-700" />
+                <span>{copy.uploadFileBtn}</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                data-testid="vhts-upload-file-input"
+                type="file"
+                accept=".csv,.smi,.txt,.tsv"
+                onChange={handleUploadFile}
+                className="hidden"
+              />
+              <button
+                type="button"
+                data-testid="vhts-load-300-btn"
+                onClick={handleLoadSample300}
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded text-[11px] font-medium bg-white hover:bg-blue-50 text-blue-800 border border-blue-200 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{copy.loadSample300Btn}</span>
+              </button>
+            </div>
+            <span
+              data-testid="vhts-parsed-count"
+              className="text-[11px] font-mono font-semibold text-slate-700 tabular-nums"
+            >
+              {copy.parsedCountPrefix} {parsedCustomPreview.length} / 500 SMILES
+            </span>
+          </div>
+
           <textarea
             data-testid="vhts-custom-textarea"
-            rows={4}
+            rows={5}
             value={customText}
             onChange={(e) => setCustomText(e.target.value)}
             placeholder={copy.customPlaceholder}
             className="w-full p-2.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
           />
-          <div className="flex justify-end">
+          <div className="flex items-center justify-end gap-2">
             <button
               type="button"
               data-testid="run-vhts-custom-btn"
               onClick={handleRunCustom}
-              disabled={!customText.trim()}
+              disabled={parsedCustomPreview.length === 0}
               className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md text-xs font-semibold bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white cursor-pointer"
             >
               <Play className="w-3.5 h-3.5" />
-              <span>{copy.runCustomBtn}</span>
+              <span>
+                {copy.runCustomBtn}
+                {parsedCustomPreview.length > 0 ? ` (${parsedCustomPreview.length})` : ''}
+              </span>
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Active Workspace Linkage Confirmation Banner */}
+      {vhtsSession && result && (
+        <div
+          data-testid="vhts-sync-banner"
+          className={`rounded-lg border px-3.5 py-2.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5 text-xs ${
+            vhtsSession.syncedToWorkspace
+              ? 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
+              : 'bg-amber-50/80 border-amber-200 text-amber-950'
+          }`}
+        >
+          <div className="flex items-start gap-2">
+            <CheckCircle2
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                vhtsSession.syncedToWorkspace ? 'text-emerald-700' : 'text-amber-700'
+              }`}
+            />
+            <div className="leading-relaxed">
+              <span className="font-semibold">
+                {vhtsSession.syncedToWorkspace
+                  ? copy.syncBannerPrefix
+                  : `${copy.linkedTargetLabel}: ${result.targetSymbol}`}
+              </span>
+              <span className="font-mono text-[11px] ml-2">
+                {result.targetSymbol} · {result.totalInputCount} → {result.points.length} valid →{' '}
+                {result.passedCount} pass ({result.clusterCount} clusters)
+                {vhtsSession.syncedToWorkspace
+                  ? ` → Top ${Math.min(vhtsSession.syncLimit, result.points.length)}`
+                  : ''}
+              </span>
+              {vhtsSession.syncedToWorkspace && result.passedCount < vhtsSession.syncLimit && (
+                <span className="text-[11px] opacity-80">{copy.syncBannerFallbackNote}</span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {needsManualSync && (
+              <button
+                type="button"
+                data-testid="vhts-manual-sync-btn"
+                onClick={handleSyncNow}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded text-[11px] font-semibold bg-blue-700 hover:bg-blue-800 text-white cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>{copy.syncNowBtn}</span>
+              </button>
+            )}
+            {vhtsSession.syncedToWorkspace && (
+              <button
+                type="button"
+                data-testid="vhts-jump-workspace-btn"
+                onClick={handleJumpToWorkspace}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded text-[11px] font-semibold bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer"
+              >
+                <ArrowUp className="w-3 h-3" />
+                <span>{copy.jumpWorkspaceBtn}</span>
+              </button>
+            )}
+            {vhtsSession.syncedToWorkspace && onRestoreDefaultCandidates && (
+              <button
+                type="button"
+                data-testid="vhts-restore-default-btn"
+                onClick={onRestoreDefaultCandidates}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded text-[11px] font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{copy.restoreDefaultBtn}</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -278,7 +585,7 @@ export const VhtsFunnelCard: React.FC<VhtsFunnelCardProps> = ({
                     .map((pt) => {
                       const cx = 42 + (pt.x / 100) * 394;
                       const cy = 204 - (pt.y / 100) * 180;
-                      const isSelected = selectedPoint?.id === pt.id;
+                      const isSelected = activeSelectedPoint?.id === pt.id;
                       return (
                         <circle
                           key={pt.id}
@@ -300,7 +607,7 @@ export const VhtsFunnelCard: React.FC<VhtsFunnelCardProps> = ({
                     .map((pt) => {
                       const cx = 42 + (pt.x / 100) * 394;
                       const cy = 204 - (pt.y / 100) * 180;
-                      const isSelected = selectedPoint?.id === pt.id;
+                      const isSelected = activeSelectedPoint?.id === pt.id;
                       return (
                         <circle
                           key={pt.id}
@@ -338,14 +645,16 @@ export const VhtsFunnelCard: React.FC<VhtsFunnelCardProps> = ({
                 </div>
 
                 {/* Selected Point Inspector Strip */}
-                {selectedPoint && (
+                {activeSelectedPoint && (
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono bg-white border border-slate-200 rounded px-3 py-1.5 text-slate-700">
                     <span className="font-semibold text-slate-900">
-                      {selectedPoint.name} ({selectedPoint.scaffoldCluster})
+                      {activeSelectedPoint.name} ({activeSelectedPoint.scaffoldCluster})
                     </span>
                     <span>
-                      MW {selectedPoint.mw.toFixed(0)} · cLogP {selectedPoint.logP.toFixed(2)} ·
-                      LogS {selectedPoint.logS.toFixed(2)} · MPO {selectedPoint.mpoScore.toFixed(1)}
+                      MW {activeSelectedPoint.mw.toFixed(0)} · cLogP{' '}
+                      {activeSelectedPoint.logP.toFixed(2)} · LogS{' '}
+                      {activeSelectedPoint.logS.toFixed(2)} · MPO{' '}
+                      {activeSelectedPoint.mpoScore.toFixed(1)}
                     </span>
                   </div>
                 )}
@@ -355,7 +664,19 @@ export const VhtsFunnelCard: React.FC<VhtsFunnelCardProps> = ({
 
           {/* Top Representative Cluster Hits Table */}
           <div className="space-y-2">
-            <h3 className="text-xs font-semibold text-slate-800">{copy.hitsTitle}</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-800">{copy.hitsTitle}</h3>
+              {vhtsSession && (
+                <button
+                  type="button"
+                  onClick={handleSyncNow}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:underline cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>{copy.syncNowBtn}</span>
+                </button>
+              )}
+            </div>
             <div className="overflow-x-auto border border-slate-200 rounded-lg">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>

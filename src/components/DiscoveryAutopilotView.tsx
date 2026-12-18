@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Compass,
   Dna,
+  FileCheck2,
   FlaskConical,
   Loader2,
   Pin,
@@ -22,12 +23,14 @@ import { useI18n } from '../i18n/I18nContext';
 import { V113_COPY } from '../i18n/v113Translations';
 import { V116_COPY } from '../i18n/v116Translations';
 import { V118_COPY } from '../i18n/v118Translations';
+import { V121_COPY } from '../i18n/v121Translations';
+import { V122_COPY } from '../i18n/v122Translations';
+import { V123_COPY } from '../i18n/v123Translations';
 import { analyzeMolecule } from '../scientific/smiles';
 import { Molecule2DViewer } from './Molecule2DViewer';
 import { OffTargetSynthesisCard } from './OffTargetSynthesisCard';
 import { LeadEvolutionPanel } from './LeadEvolutionPanel';
 import { ClinicalTrialsPreIndCard } from './ClinicalTrialsPreIndCard';
-import { ModalityLabCard } from './ModalityLabCard';
 import { ResistanceAndParalogLabCard } from './ResistanceAndParalogLabCard';
 import { BcsFormulationCard } from './BcsFormulationCard';
 import { FtoPatentScannerCard } from './FtoPatentScannerCard';
@@ -39,7 +42,26 @@ import { OnTargetSafetyCard } from './OnTargetSafetyCard';
 import { ClinicalDdiLabCard } from './ClinicalDdiLabCard';
 import { SaltFormulationDegradationCard } from './SaltFormulationDegradationCard';
 import { Phase2TrialPosEnpvCard } from './Phase2TrialPosEnpvCard';
+import { PbpkTissueCnsCard } from './PbpkTissueCnsCard';
+import { IchM7NitrosamineCard } from './IchM7NitrosamineCard';
+import { ReactiveMetaboliteDiliCard } from './ReactiveMetaboliteDiliCard';
+import { FoodEffectSpecialPopCard } from './FoodEffectSpecialPopCard';
+import { IchS10S5SafetyCard } from './IchS10S5SafetyCard';
+import { CdxScreeningFunnelCard } from './CdxScreeningFunnelCard';
+import { ModalityDesignLabCard } from './ModalityDesignLabCard';
+import { SteadyStatePkCard } from './SteadyStatePkCard';
+import { GlobalRegulatoryCard } from './GlobalRegulatoryCard';
+import { ConformationImhbCard } from './ConformationImhbCard';
+import { ClinicalEfficacyWaterfallCard } from './ClinicalEfficacyWaterfallCard';
+import { CommercialAccessCard } from './CommercialAccessCard';
+import { PrintableDossierModal } from './PrintableDossierModal';
+import { RoleFocusBar } from './RoleFocusBar';
 import { SectionTocNavigator, type TocSectionItem } from './SectionTocNavigator';
+import {
+  isDisciplineVisible,
+  ROLE_FOCUS_STORAGE_KEY,
+  type RoleFocusPreset,
+} from '../scientific/v120Engine';
 import {
   CURATED_DISEASE_PRESETS,
   runAutomatedDryLabAutopilot,
@@ -166,19 +188,51 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
   }, [dossier, inspectedMoleculeId]);
 
   const [activeDiscTocId, setActiveDiscTocId] = useState<string | null>(null);
+  const [roleFocus, setRoleFocus] = useState<RoleFocusPreset>(() => {
+    try {
+      const saved = window.localStorage.getItem(ROLE_FOCUS_STORAGE_KEY) as RoleFocusPreset | null;
+      if (saved && ['all', 'medchem', 'dmpk', 'cmc', 'clinical'].includes(saved)) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'all';
+  });
+
+  const handleRoleFocusChange = (next: RoleFocusPreset) => {
+    setRoleFocus(next);
+    try {
+      window.localStorage.setItem(ROLE_FOCUS_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const discoveryTocItems = useMemo<TocSectionItem[]>(() => {
-    return [
-      { id: 'sec-disc-evolution', label: locale === 'en' ? 'Lead Evolution' : locale === 'ja' ? 'リード最適化' : '多轮先导进化', group: 'core', keywords: 'evolution r0 r3 analog' },
-      { id: 'sec-disc-resistance', label: locale === 'en' ? 'Resistance & Paralogs' : locale === 'ja' ? '耐性・パラログ' : '耐药与旁系选择性', group: 'dmpk', keywords: 'mutation resistance paralog' },
-      { id: 'sec-disc-ddi', label: locale === 'en' ? 'Clinical DDI' : locale === 'ja' ? '臨床DDI' : '临床 DDI 与转运体', group: 'dmpk', keywords: 'ddi cyp p-gp bcrp oatp ppi' },
-      { id: 'sec-disc-ontarget', label: locale === 'en' ? 'On-Target Safety' : locale === 'ja' ? 'オンターゲット毒性' : '靶点内源毒性', group: 'dmpk', keywords: 'organ safety pli gwas' },
-      { id: 'sec-disc-bcs', label: locale === 'en' ? 'BCS Formulation' : locale === 'ja' ? 'BCS 製剤' : 'BCS 剂型策略', group: 'cmc', keywords: 'bcs solubility oral' },
-      { id: 'sec-disc-salt', label: locale === 'en' ? 'Salt & Degradation' : locale === 'ja' ? '塩型・強制分解' : '盐型溶出与降解', group: 'cmc', keywords: 'salt fassif fessif degradation ich q1a' },
-      { id: 'sec-disc-preind', label: locale === 'en' ? 'ClinicalTrials & Pre-IND' : locale === 'ja' ? '臨床競合・Pre-IND' : '临床竞品与 Pre-IND', group: 'clinical', keywords: 'preind markush trials nct' },
-      { id: 'sec-disc-phase2', label: locale === 'en' ? 'Phase II PoC & eNPV' : locale === 'ja' ? 'Phase II・eNPV' : 'Phase II 与 eNPV', group: 'clinical', keywords: 'phase 2 poc sample size pos rnpv enpv' },
+    const raw: Array<TocSectionItem & { visible: boolean }> = [
+      { id: 'sec-disc-evolution', label: locale === 'en' ? 'Lead Evolution' : locale === 'ja' ? 'リード最適化' : '多轮先导进化', group: 'core', keywords: 'evolution r0 r3 analog', visible: isDisciplineVisible(roleFocus, 'medchem') },
+      { id: 'sec-disc-modality', label: V122_COPY[locale].toc.modality, group: 'core', keywords: 'protac bro5 adc dar crbn vhl', visible: isDisciplineVisible(roleFocus, 'medchem') },
+      { id: 'sec-disc-conformation', label: V123_COPY[locale].toc.conformation, group: 'core', keywords: 'conformation strain imhb chameleonic etpsa permeability', visible: isDisciplineVisible(roleFocus, 'medchem') },
+      { id: 'sec-disc-pbpk', label: locale === 'en' ? 'PBPK & CNS-MPO' : locale === 'ja' ? 'PBPK・CNS-MPO' : 'PBPK 组织分布', group: 'dmpk', keywords: 'pbpk tissue kp kpuu brain cns mpo', visible: isDisciplineVisible(roleFocus, 'dmpk') },
+      { id: 'sec-disc-steady-pk', label: V122_COPY[locale].toc.steadyPk, group: 'dmpk', keywords: 'steady state pk qd bid qw loading dose missed', visible: isDisciplineVisible(roleFocus, 'dmpk') },
+      { id: 'sec-disc-resistance', label: locale === 'en' ? 'Resistance & Paralogs' : locale === 'ja' ? '耐性・パラログ' : '耐药与旁系选择性', group: 'dmpk', keywords: 'mutation resistance paralog', visible: isDisciplineVisible(roleFocus, 'dmpk') },
+      { id: 'sec-disc-ddi', label: locale === 'en' ? 'Clinical DDI' : locale === 'ja' ? '臨床DDI' : '临床 DDI 与转运体', group: 'dmpk', keywords: 'ddi cyp p-gp bcrp oatp ppi', visible: isDisciplineVisible(roleFocus, 'dmpk') },
+      { id: 'sec-disc-dili', label: locale === 'en' ? 'Reactive Metabolite / DILI' : locale === 'ja' ? '反応性代謝物・DILI' : '反应代谢物与 DILI', group: 'dmpk', keywords: 'gsh reactive metabolite dili bsep', visible: isDisciplineVisible(roleFocus, 'dmpk') },
+      { id: 'sec-disc-s10s5', label: locale === 'en' ? 'ICH S10 / S5 Safety' : locale === 'ja' ? 'ICH S10・S5 毒性' : 'ICH S10 光毒与 S5 生殖', group: 'dmpk', keywords: 'phototoxicity uv mec efd placental', visible: isDisciplineVisible(roleFocus, 'dmpk') },
+      { id: 'sec-disc-ontarget', label: locale === 'en' ? 'On-Target Safety' : locale === 'ja' ? 'オンターゲット毒性' : '靶点内源毒性', group: 'dmpk', keywords: 'organ safety pli gwas', visible: isDisciplineVisible(roleFocus, 'dmpk') },
+      { id: 'sec-disc-bcs', label: locale === 'en' ? 'BCS Formulation' : locale === 'ja' ? 'BCS 製剤' : 'BCS 剂型策略', group: 'cmc', keywords: 'bcs solubility oral', visible: isDisciplineVisible(roleFocus, 'cmc') },
+      { id: 'sec-disc-salt', label: locale === 'en' ? 'Salt & Degradation' : locale === 'ja' ? '塩型・強制分解' : '盐型溶出与降解', group: 'cmc', keywords: 'salt fassif fessif degradation ich q1a', visible: isDisciplineVisible(roleFocus, 'cmc') },
+      { id: 'sec-disc-m7', label: locale === 'en' ? 'ICH M7 Nitrosamine' : locale === 'ja' ? 'ICH M7・ニトロソアミン' : 'ICH M7 与亚硝胺', group: 'cmc', keywords: 'ich m7 nitrosamine ndsri cpca ppm', visible: isDisciplineVisible(roleFocus, 'cmc') },
+      { id: 'sec-disc-food', label: locale === 'en' ? 'Food & Renal/Hepatic' : locale === 'ja' ? '食事効果・肝腎障害' : '食物效应与肝肾调量', group: 'clinical', keywords: 'food effect hepatic renal egfr label', visible: isDisciplineVisible(roleFocus, 'clinical') },
+      { id: 'sec-disc-cdx', label: locale === 'en' ? 'CDx Screening Funnel' : locale === 'ja' ? 'CDx 患者選抜' : 'CDx 伴随诊断漏斗', group: 'clinical', keywords: 'cdx ngs ctdna screening funnel enrollment', visible: isDisciplineVisible(roleFocus, 'clinical') },
+      { id: 'sec-disc-efficacy', label: V123_COPY[locale].toc.efficacy, group: 'clinical', keywords: 'waterfall recist kaplan meier pfs orr hba1c viral cohort', visible: isDisciplineVisible(roleFocus, 'clinical') },
+      { id: 'sec-disc-global-reg', label: V122_COPY[locale].toc.regulatory, group: 'clinical', keywords: 'fda fast track btd orphan nmpa ema prime patent cliff', visible: isDisciplineVisible(roleFocus, 'clinical') },
+      { id: 'sec-disc-commercial', label: V123_COPY[locale].toc.commercial, group: 'clinical', keywords: 'market access pricing nrdl eu5 peak sales loe revenue', visible: isDisciplineVisible(roleFocus, 'clinical') },
+      { id: 'sec-disc-preind', label: locale === 'en' ? 'ClinicalTrials & Pre-IND' : locale === 'ja' ? '臨床競合・Pre-IND' : '临床竞品与 Pre-IND', group: 'clinical', keywords: 'preind markush trials nct', visible: isDisciplineVisible(roleFocus, 'clinical') },
+      { id: 'sec-disc-phase2', label: locale === 'en' ? 'Phase II PoC & eNPV' : locale === 'ja' ? 'Phase II・eNPV' : 'Phase II 与 eNPV', group: 'clinical', keywords: 'phase 2 poc sample size pos rnpv enpv', visible: isDisciplineVisible(roleFocus, 'clinical') },
     ];
-  }, [locale]);
+    return raw.filter((item) => item.visible);
+  }, [locale, roleFocus]);
+  const [discDossierOpen, setDiscDossierOpen] = useState<boolean>(false);
 
   const jumpDiscSection = (id: string) => {
     setActiveDiscTocId(id);
@@ -836,6 +890,13 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
       {/* Stage 3-5 Results: Executive Dry-Lab Go/No-Go Dossier + SafetyScreen-8 + Synthesis */}
       {dossier && inspectedSummary && (
         <div data-testid="drylab-dossier-section" className="space-y-5">
+          {/* v1.20.0: Role / Discipline Focus Workspace Switcher */}
+          <RoleFocusBar
+            value={roleFocus}
+            onChange={handleRoleFocusChange}
+            counts={{ all: 11, medchem: 2, dmpk: 5, cmc: 4, clinical: 3 }}
+          />
+
           {/* v1.19.0: Sticky Collapsible Dossier Outline Navigator */}
           <SectionTocNavigator
             items={discoveryTocItems}
@@ -872,6 +933,15 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="discovery-printable-dossier-btn"
+                  onClick={() => setDiscDossierOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <FileCheck2 className="w-3.5 h-3.5 text-sky-400" />
+                  <span>{V121_COPY[locale].dossierAndPortfolio.openDossierBtn}</span>
+                </button>
                 {onOpenBriefingDeck && (
                   <button
                     type="button"
@@ -1157,96 +1227,230 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
           </div>
 
           {/* v1.16.0: Live PubChem FTO Collision Scanner & De-Collision Scaffold Hop */}
-          <FtoPatentScannerCard
-            smiles={inspectedSummary.evaluation.smiles}
-            moleculeName={inspectedSummary.evaluation.name}
-            target={dossier.target}
-            onApplyHop={handleAdoptEvolvedLead}
-            onPinMolecule={onPinMolecule}
-          />
+          {isDisciplineVisible(roleFocus, 'cmc') && (
+            <FtoPatentScannerCard
+              smiles={inspectedSummary.evaluation.smiles}
+              moleculeName={inspectedSummary.evaluation.name}
+              target={dossier.target}
+              onApplyHop={handleAdoptEvolvedLead}
+              onPinMolecule={onPinMolecule}
+            />
+          )}
 
           {/* v1.14.0: Live ClinicalTrials.gov v2 Pipeline Intelligence & Pre-IND / Markush Dossier */}
-          <div id="sec-disc-preind" className="scroll-mt-20">
-            <ClinicalTrialsPreIndCard
-              key={dossier.target.targetId}
-              target={dossier.target}
-              diseaseQuery={diseaseQuery}
-              dossier={dossier}
-              evolution={evolution}
-            />
-          </div>
+          {isDisciplineVisible(roleFocus, 'clinical') && (
+            <div id="sec-disc-preind" className="scroll-mt-20">
+              <ClinicalTrialsPreIndCard
+                key={dossier.target.targetId}
+                target={dossier.target}
+                diseaseQuery={diseaseQuery}
+                dossier={dossier}
+                evolution={evolution}
+              />
+            </div>
+          )}
 
           {/* v1.16.0: Phase I Dose Escalation (BOIN / 3+3) & PopPK Monte Carlo Simulator */}
-          <PopPkPhase1Card
-            candidate={inspectedSummary.evaluation}
-            target={dossier.target}
-          />
+          {isDisciplineVisible(roleFocus, 'clinical') && (
+            <PopPkPhase1Card
+              candidate={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
 
-          {/* v1.14.0: Next-Gen Modality Lab (PROTAC Degrader & ADC Payload-Linker) */}
-          <ModalityLabCard
-            evaluations={dossier.rankedCandidates.map((c) => c.evaluation)}
-          />
+          {/* v1.20.0: Multi-Organ PBPK Tissue Partitioning & CNS-MPO Lab */}
+          {isDisciplineVisible(roleFocus, 'dmpk') && (
+            <PbpkTissueCnsCard
+              sectionId="sec-disc-pbpk"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
 
           {/* v1.15.0: Clinical Resistance Mutation & Paralog Isoform Selectivity Lab */}
-          <div id="sec-disc-resistance" className="scroll-mt-20">
-            <ResistanceAndParalogLabCard
-              candidate={inspectedSummary.evaluation}
-              target={dossier.target}
-            />
-          </div>
+          {isDisciplineVisible(roleFocus, 'dmpk') && (
+            <div id="sec-disc-resistance" className="scroll-mt-20">
+              <ResistanceAndParalogLabCard
+                candidate={inspectedSummary.evaluation}
+                target={dossier.target}
+              />
+            </div>
+          )}
 
           {/* v1.15.0: BCS Biopharmaceutics & CMC Formulation Strategy Advisor */}
-          <div id="sec-disc-bcs" className="scroll-mt-20">
-            <BcsFormulationCard
+          {isDisciplineVisible(roleFocus, 'cmc') && (
+            <div id="sec-disc-bcs" className="scroll-mt-20">
+              <BcsFormulationCard
+                candidate={inspectedSummary.evaluation}
+                target={dossier.target}
+              />
+            </div>
+          )}
+
+          {/* v1.16.0: Process Chemistry Scale-Up Route, PMI Green Metrics & CRO Synthesis RFQ */}
+          {isDisciplineVisible(roleFocus, 'cmc') && (
+            <ProcessChemRfqCard
+              smiles={inspectedSummary.evaluation.smiles}
+              moleculeName={inspectedSummary.evaluation.name}
+              targetSymbol={dossier.target.symbol}
+            />
+          )}
+
+          {/* v1.17.0: IND-Enabling 28-Day GLP Toxicology, Critical-Path Gantt & Budget Planner */}
+          {isDisciplineVisible(roleFocus, 'clinical') && (
+            <IndGlpToxGanttCard
               candidate={inspectedSummary.evaluation}
               target={dossier.target}
             />
-          </div>
-
-          {/* v1.16.0: Process Chemistry Scale-Up Route, PMI Green Metrics & CRO Synthesis RFQ */}
-          <ProcessChemRfqCard
-            smiles={inspectedSummary.evaluation.smiles}
-            moleculeName={inspectedSummary.evaluation.name}
-            targetSymbol={dossier.target.symbol}
-          />
-
-          {/* v1.17.0: IND-Enabling 28-Day GLP Toxicology, Critical-Path Gantt & Budget Planner */}
-          <IndGlpToxGanttCard
-            candidate={inspectedSummary.evaluation}
-            target={dossier.target}
-          />
+          )}
 
           {/* v1.17.0: Stereochemistry Audit, Chiral Switch & Atropisomer Lab */}
-          <StereochemistryLabCard
-            smiles={inspectedSummary.evaluation.smiles}
-            moleculeName={inspectedSummary.evaluation.name}
-            target={dossier.target}
-          />
+          {isDisciplineVisible(roleFocus, 'cmc') && (
+            <StereochemistryLabCard
+              smiles={inspectedSummary.evaluation.smiles}
+              moleculeName={inspectedSummary.evaluation.name}
+              target={dossier.target}
+            />
+          )}
 
           {/* v1.18.0: On-Target Safety, Organ Expression Atlas & Human Genetic Evidence */}
-          <div id="sec-disc-ontarget" className="scroll-mt-24">
-            <OnTargetSafetyCard target={dossier.target} />
-          </div>
+          {isDisciplineVisible(roleFocus, 'dmpk') && (
+            <div id="sec-disc-ontarget" className="scroll-mt-24">
+              <OnTargetSafetyCard target={dossier.target} />
+            </div>
+          )}
 
           {/* v1.19.0: Clinical DDI & Transporter Risk Simulator */}
-          <ClinicalDdiLabCard
-            sectionId="sec-disc-ddi"
-            evaluation={inspectedSummary.evaluation}
-            target={dossier.target}
-          />
+          {isDisciplineVisible(roleFocus, 'dmpk') && (
+            <ClinicalDdiLabCard
+              sectionId="sec-disc-ddi"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
+
+          {/* v1.20.0: Reactive Metabolite (GSH Trapping) & Idiosyncratic DILI (DILI-Sim / BSEP) */}
+          {isDisciplineVisible(roleFocus, 'dmpk') && (
+            <ReactiveMetaboliteDiliCard
+              sectionId="sec-disc-dili"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
 
           {/* v1.19.0: CMC Salt/Co-Crystal, FaSSIF Food Effect & ICH Q1A Forced Degradation */}
-          <SaltFormulationDegradationCard
-            sectionId="sec-disc-salt"
-            evaluation={inspectedSummary.evaluation}
-            target={dossier.target}
-          />
+          {isDisciplineVisible(roleFocus, 'cmc') && (
+            <SaltFormulationDegradationCard
+              sectionId="sec-disc-salt"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
+
+          {/* v1.20.0: ICH M7 Mutagenic Impurity & Nitrosamine (NDSRI / CPCA) Compliance Lab */}
+          {isDisciplineVisible(roleFocus, 'cmc') && (
+            <IchM7NitrosamineCard
+              sectionId="sec-disc-m7"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
+
+          {/* v1.22.0: Next-Gen Modality Lab (bRo5 PROTAC & ADC Payload) */}
+          {isDisciplineVisible(roleFocus, 'medchem') && (
+            <ModalityDesignLabCard
+              sectionId="sec-disc-modality"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
+
+          {/* v1.23.0: 3D Conformational Strain Energy, IMHB & Chameleonic Permeability Lab */}
+          {isDisciplineVisible(roleFocus, 'medchem') && (
+            <ConformationImhbCard
+              sectionId="sec-disc-conformation"
+              evaluation={inspectedSummary.evaluation}
+            />
+          )}
+
+          {/* v1.22.0: Multi-Dose Steady-State PK Simulator */}
+          {isDisciplineVisible(roleFocus, 'dmpk') && (
+            <SteadyStatePkCard
+              sectionId="sec-disc-steady-pk"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
+
+          {/* v1.21.0: ICH S10 Phototoxicity & ICH S5 Reproductive/EFD Safety Lab */}
+          {isDisciplineVisible(roleFocus, 'dmpk') && (
+            <IchS10S5SafetyCard
+              sectionId="sec-disc-s10s5"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
+
+          {/* v1.21.0: Clinical Pharmacology Food Effect & Special Populations Dosing Lab */}
+          {isDisciplineVisible(roleFocus, 'clinical') && (
+            <FoodEffectSpecialPopCard
+              sectionId="sec-disc-food"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
+
+          {/* v1.21.0: Companion Diagnostics (CDx) & Patient Stratification Screening Funnel */}
+          {isDisciplineVisible(roleFocus, 'clinical') && (
+            <CdxScreeningFunnelCard
+              sectionId="sec-disc-cdx"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
+
+          {/* v1.23.0: Virtual Patient Cohort Clinical Efficacy Waterfall & Survival Simulator */}
+          {isDisciplineVisible(roleFocus, 'clinical') && (
+            <ClinicalEfficacyWaterfallCard
+              sectionId="sec-disc-efficacy"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
+
+          {/* v1.22.0: Global Competitive Landscape & FDA/NMPA/EMA Accelerated Pathways */}
+          {isDisciplineVisible(roleFocus, 'clinical') && (
+            <GlobalRegulatoryCard
+              sectionId="sec-disc-global-reg"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
+
+          {/* v1.23.0: Global Market Access, Net Pricing & 10-Year Peak Sales / LoE Model */}
+          {isDisciplineVisible(roleFocus, 'clinical') && (
+            <CommercialAccessCard
+              sectionId="sec-disc-commercial"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
 
           {/* v1.19.0: Phase II PoC Sample Size, Biomarker Stratification & PoS / eNPV */}
-          <Phase2TrialPosEnpvCard
-            sectionId="sec-disc-phase2"
+          {isDisciplineVisible(roleFocus, 'clinical') && (
+            <Phase2TrialPosEnpvCard
+              sectionId="sec-disc-phase2"
+              evaluation={inspectedSummary.evaluation}
+              target={dossier.target}
+            />
+          )}
+
+          <PrintableDossierModal
+            isOpen={discDossierOpen}
+            onClose={() => setDiscDossierOpen(false)}
             evaluation={inspectedSummary.evaluation}
             target={dossier.target}
+            researchGoal={diseaseQuery}
           />
 
           {onPromoteToPipeline && (

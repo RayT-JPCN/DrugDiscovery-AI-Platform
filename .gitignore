@@ -11,3 +11,5 @@ coverage/
 __pycache__/
 .pytest_cache/
 python_ai4s/.venv/
+server-data/
+

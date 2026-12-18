@@ -398,7 +398,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDictionary> = {
       },
       errors: {
         emptySmiles: '请输入 SMILES 字符串',
-        maxCandidates: '单次批次最多支持 20 个候选分子',
+        maxCandidates: '单次批次最多支持 500 个候选分子',
         duplicateSmiles: '该 SMILES 已存在于当前候选列表中',
       },
     },
@@ -709,7 +709,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDictionary> = {
       },
       errors: {
         emptySmiles: 'SMILES 文字列を入力してください',
-        maxCandidates: '1 バッチあたり最大 20 件まで登録可能です',
+        maxCandidates: '1 バッチあたり最大 500 件まで登録可能です',
         duplicateSmiles: 'この SMILES はすでに候補リストに存在します',
       },
     },
@@ -1020,7 +1020,7 @@ export const TRANSLATIONS: Record<Locale, TranslationDictionary> = {
       },
       errors: {
         emptySmiles: 'Please enter a SMILES string',
-        maxCandidates: 'Maximum 20 candidate molecules per batch',
+        maxCandidates: 'Maximum 500 candidate molecules per batch',
         duplicateSmiles: 'This SMILES is already in the candidate list',
       },
     },

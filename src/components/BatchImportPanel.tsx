@@ -3,9 +3,14 @@ import { FileUp, Sparkles, Upload } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { ADVANCED_TRANSLATIONS } from '../i18n/advancedTranslations';
 import {
+  MAX_WORKSPACE_CANDIDATES,
   parseBatchSmilesInput,
   SAMPLE_BATCH_CSV,
 } from '../scientific/batchImport';
+import {
+  formatVhtsLibraryAsSmilesText,
+  generateCuratedVhtsLibrary,
+} from '../scientific/v117Engine';
 import type { CandidateInputItem } from '../scientific/types';
 
 interface BatchImportPanelProps {
@@ -30,7 +35,7 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
     return parseBatchSmilesInput(
       rawText,
       existingCandidates.map((c) => c.smiles),
-      20
+      MAX_WORKSPACE_CANDIDATES
     );
   }, [rawText, existingCandidates]);
 
@@ -41,7 +46,7 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
     const reader = new FileReader();
     reader.onload = () => {
       const content = typeof reader.result === 'string' ? reader.result : '';
-      setRawText(content.slice(0, 60000));
+      setRawText(content.slice(0, 400000));
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -50,6 +55,12 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
   const handleLoadSample = () => {
     setFileName('sample_candidates.csv');
     setRawText(SAMPLE_BATCH_CSV);
+  };
+
+  const handleLoadSample320 = () => {
+    const lib = generateCuratedVhtsLibrary(360);
+    setFileName('curated_360_candidates.csv');
+    setRawText(`SMILES,Name\n${formatVhtsLibraryAsSmilesText(lib)}`);
   };
 
   const handleConfirmImport = () => {
@@ -118,6 +129,21 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
         >
           <Sparkles className="w-3.5 h-3.5" />
           <span>{bi.loadSampleBtn}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="load-sample-320-btn"
+          onClick={handleLoadSample320}
+          className="h-8 px-2.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded cursor-pointer"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span>
+            {locale === 'ja'
+              ? '360件サンプル読込'
+              : locale === 'en'
+                ? 'Load 360 SMILES'
+                : '载入 360 条分子库'}
+          </span>
         </button>
         {fileName && (
           <span className="text-[11px] font-mono text-slate-500 truncate max-w-[160px]">

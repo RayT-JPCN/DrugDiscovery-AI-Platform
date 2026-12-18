@@ -116,7 +116,7 @@ service cloud.firestore {
         && isValidId(item.moleculeId) && item.moleculeId.size() <= 40
         && isValidString(item.name, 1, 80)
         && isValidString(item.smiles, 1, 500)
-        && item.rank is int && item.rank >= 1 && item.rank <= 20
+        && item.rank is int && item.rank >= 1 && item.rank <= 500
         && isValidString(item.formula, 1, 40)
         && item.mw is number && item.mw >= 1 && item.mw <= 5000
         && item.logP is number && item.logP >= -20 && item.logP <= 20
@@ -252,6 +252,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'researchId',
           'ownerId',
+          'ownerEmail',
+          'ownerDisplayName',
           'targetId',
           'targetSymbol',
           'targetName',
@@ -269,23 +271,33 @@ service cloud.firestore {
           'hasAiReport',
           'aiReport',
           'status',
+          'projectFolder',
+          'tags',
+          'reviewNote',
+          'isStarred',
+          'governanceDecision',
+          'decisionRationale',
+          'decisionBy',
+          'decisionUpdatedAtIso',
           'createdAt',
           'updatedAt'
         ])
         && isValidId(data.researchId) && data.researchId.size() <= 40
-        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId) && (data.ownerId == request.auth.uid || isAdmin())
+        && (!('ownerEmail' in data) || (isValidEmail(data.ownerEmail) && (data.ownerEmail == request.auth.token.email || isAdmin())))
+        && (!('ownerDisplayName' in data) || isValidString(data.ownerDisplayName, 1, 120))
         && isValidId(data.targetId) && data.targetId.size() <= 40
         && isValidString(data.targetSymbol, 1, 40)
         && isValidString(data.targetName, 1, 160)
         && isValidString(data.researchGoal, 1, 600)
         && data.locale in ['zh', 'ja', 'en']
-        && data.candidateCount is int && data.candidateCount >= 1 && data.candidateCount <= 20
+        && data.candidateCount is int && data.candidateCount >= 1 && data.candidateCount <= 500
         && isValidString(data.topCandidateName, 1, 120)
         && data.topCandidateScore is number && data.topCandidateScore >= 0 && data.topCandidateScore <= 100
         && data.meanLogS is number && data.meanLogS >= -20 && data.meanLogS <= 10
         && data.meanToxRisk is number && data.meanToxRisk >= 0 && data.meanToxRisk <= 1
         && data.bestDockingKcal is number && data.bestDockingKcal >= -25 && data.bestDockingKcal <= 10
-        && data.candidates is list && data.candidates.size() >= 1 && data.candidates.size() <= 20
+        && data.candidates is list && data.candidates.size() >= 1 && data.candidates.size() <= 500
         && data.candidates.size() == data.candidateCount
         && isValidCandidateItem(data.candidates[0])
         && data.evaluationSummaries is list && data.evaluationSummaries.size() == data.candidates.size()
@@ -296,6 +308,14 @@ service cloud.firestore {
         && data.hasAiReport == ('aiReport' in data)
         && (!('aiReport' in data) || isValidAiReport(data.aiReport))
         && data.status in ['active', 'archived']
+        && (!('projectFolder' in data) || isValidString(data.projectFolder, 0, 60))
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 8 && (data.tags.size() == 0 || isValidString(data.tags[0], 1, 32))))
+        && (!('reviewNote' in data) || isValidString(data.reviewNote, 0, 600))
+        && (!('isStarred' in data) || data.isStarred is bool)
+        && (!('governanceDecision' in data) || data.governanceDecision in ['PENDING', 'GO', 'HOLD', 'KILL'])
+        && (!('decisionRationale' in data) || isValidString(data.decisionRationale, 0, 600))
+        && (!('decisionBy' in data) || isValidString(data.decisionBy, 1, 80))
+        && (!('decisionUpdatedAtIso' in data) || isValidString(data.decisionUpdatedAtIso, 1, 64))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -496,16 +516,17 @@ service cloud.firestore {
     match /researchRuns/{runId} {
       allow get: if isVerifiedUser()
         && isValidId(runId)
-        && existing().ownerId == request.auth.uid;
+        && (existing().ownerId == request.auth.uid || isAdmin());
 
       allow list: if isVerifiedUser()
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isAdmin())
         && request.query.limit != null
-        && request.query.limit <= 30;
+        && request.query.limit <= 100;
 
       allow create: if isVerifiedUser()
         && isValidId(runId)
         && isValidResearchRun(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().status == 'active'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -513,13 +534,14 @@ service cloud.firestore {
       allow update: if isVerifiedUser()
         && isValidId(runId)
         && isValidResearchRun(incoming())
-        && existing().ownerId == request.auth.uid
-        && existing().status != 'archived'
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && (existing().status != 'archived' || isAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().researchId == existing().researchId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
+          isAdmin() ||
           // Action 1: Attach or refresh Gemini AI report
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['aiReport', 'hasAiReport', 'updatedAt'])
@@ -530,27 +552,39 @@ service cloud.firestore {
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
             && incoming().status == 'archived'
+          ) ||
+          // Action 3: Organize run metadata and Go/Hold/Kill governance decision gate
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'projectFolder',
+              'tags',
+              'reviewNote',
+              'isStarred',
+              'governanceDecision',
+              'decisionRationale',
+              'decisionBy',
+              'decisionUpdatedAtIso',
+              'updatedAt'
+            ])
           )
         );
 
       allow delete: if isVerifiedUser()
         && isValidId(runId)
-        && existing().ownerId == request.auth.uid;
+        && (existing().ownerId == request.auth.uid || isAdmin());
 
       // Collection 2: /researchRuns/{runId}/chatMessages/{messageId}
       match /chatMessages/{messageId} {
         allow get: if isVerifiedUser()
           && isValidId(runId)
           && isValidId(messageId)
-          && existing().ownerId == request.auth.uid
-          && isParentRunOwner(runId);
+          && ((existing().ownerId == request.auth.uid && isParentRunOwner(runId)) || isAdmin());
 
         allow list: if isVerifiedUser()
           && isValidId(runId)
-          && existing().ownerId == request.auth.uid
+          && ((existing().ownerId == request.auth.uid && isParentRunOwner(runId)) || isAdmin())
           && request.query.limit != null
-          && request.query.limit <= 40
-          && isParentRunOwner(runId);
+          && request.query.limit <= 40;
 
         allow create: if isVerifiedUser()
           && isValidId(runId)
@@ -564,8 +598,7 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(runId)
           && isValidId(messageId)
-          && existing().ownerId == request.auth.uid
-          && isParentRunActiveOwner(runId);
+          && ((existing().ownerId == request.auth.uid && isParentRunActiveOwner(runId)) || isAdmin());
       }
 
       // Collection 3: /researchRuns/{runId}/assayFeedback/{entryId}
@@ -573,15 +606,13 @@ service cloud.firestore {
         allow get: if isVerifiedUser()
           && isValidId(runId)
           && isValidId(entryId)
-          && existing().ownerId == request.auth.uid
-          && isParentRunOwner(runId);
+          && ((existing().ownerId == request.auth.uid && isParentRunOwner(runId)) || isAdmin());
 
         allow list: if isVerifiedUser()
           && isValidId(runId)
-          && existing().ownerId == request.auth.uid
+          && ((existing().ownerId == request.auth.uid && isParentRunOwner(runId)) || isAdmin())
           && request.query.limit != null
-          && request.query.limit <= 30
-          && isParentRunOwner(runId);
+          && request.query.limit <= 30;
 
         allow create: if isVerifiedUser()
           && isValidId(runId)
@@ -595,8 +626,7 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(runId)
           && isValidId(entryId)
-          && existing().ownerId == request.auth.uid
-          && isParentRunActiveOwner(runId);
+          && ((existing().ownerId == request.auth.uid && isParentRunActiveOwner(runId)) || isAdmin());
       }
     }
 

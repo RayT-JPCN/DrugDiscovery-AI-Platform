@@ -15,6 +15,16 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional verified email of the researcher who created this run (for admin audit)"
+        },
+        "ownerDisplayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional researcher display name or username (for admin audit)"
+        },
         "targetId": {
           "type": "string",
           "maxLength": 40,
@@ -57,11 +67,11 @@
         },
         "candidates": {
           "type": "array",
-          "description": "Bounded list (<= 20) of candidate SMILES items"
+          "description": "Bounded list (<= 500) of candidate SMILES items"
         },
         "evaluationSummaries": {
           "type": "array",
-          "description": "Bounded list (<= 20) of deterministic descriptor, ESOL, Tox21, and docking summaries"
+          "description": "Bounded list (<= 500) of deterministic descriptor, ESOL, Tox21, and docking summaries"
         },
         "retrievedDocIds": {
           "type": "array",
@@ -77,6 +87,44 @@
         "status": {
           "type": "string",
           "enum": ["active", "archived"]
+        },
+        "projectFolder": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Optional user-assigned project folder name for organizing saved runs"
+        },
+        "tags": {
+          "type": "array",
+          "description": "Optional bounded list (<= 8) of short review tags (<= 32 chars each)"
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Optional medicinal chemistry or review note attached to this research run"
+        },
+        "isStarred": {
+          "type": "boolean",
+          "description": "Optional star/favorite flag for prioritizing key runs"
+        },
+        "governanceDecision": {
+          "type": "string",
+          "enum": ["PENDING", "GO", "HOLD", "KILL"],
+          "description": "Optional executive Go / Hold / Kill decision gate for this research run"
+        },
+        "decisionRationale": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Optional medicinal chemistry or translational rationale supporting the decision gate"
+        },
+        "decisionBy": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional reviewer label who recorded the latest decision gate update"
+        },
+        "decisionUpdatedAtIso": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional ISO timestamp when the decision gate was last updated"
         },
         "createdAt": {
           "type": "string",

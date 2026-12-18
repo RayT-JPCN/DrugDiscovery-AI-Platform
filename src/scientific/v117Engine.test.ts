@@ -11,8 +11,10 @@ import {
   extract3DPharmacophoreFeatures,
   computeDualLigandOverlayMetrics,
   generateCuratedVhtsLibrary,
+  formatVhtsLibraryAsSmilesText,
   parseCustomVhtsText,
   runVirtualHtsFunnel,
+  selectVhtsWorkspaceSyncHits,
 } from './v117Engine';
 import { analyzeMolecule } from './smiles';
 import { V117_COPY } from '../i18n/v117Translations';
@@ -123,9 +125,51 @@ test('runVirtualHtsFunnel filters 120 curated compounds monotonically across 5 s
   assert.ok(result.topClusterHits.length >= 3);
   assert.ok(result.clusterCount >= 2);
 
-  // Custom library parser handles mixed CSV formats
-  const custom = parseCustomVhtsText('CC(=O)OC1=CC=CC=C1C(=O)O,Aspirin\nCaffeine,Cn1cnc2c1c(=O)n(C)c(=O)n2C');
+  // Custom library parser handles mixed CSV formats & skips header row
+  const custom = parseCustomVhtsText(
+    'smiles,name\nCC(=O)OC1=CC=CC=C1C(=O)O,Aspirin Demo\nCaffeine,Cn1cnc2c1c(=O)n(C)c(=O)n2C'
+  );
   assert.equal(custom.length, 2);
+  assert.equal(custom[0].name, 'Aspirin Demo');
+});
+
+test('300-SMILES custom vHTS screening responds to protein target and selects deduplicated workspace sync hits', () => {
+  const gck = PROTEIN_TARGETS.find((t) => t.targetId === 'TARGET-GCK')!;
+  const egfr = PROTEIN_TARGETS.find((t) => t.targetId === 'TARGET-EGFR')!;
+
+  const lib300 = generateCuratedVhtsLibrary(300);
+  assert.equal(lib300.length, 300);
+
+  const text300 = `smiles,name\n${formatVhtsLibraryAsSmilesText(lib300)}`;
+  const parsed300 = parseCustomVhtsText(text300);
+  assert.equal(parsed300.length, 300);
+
+  const resGck = runVirtualHtsFunnel(parsed300, gck);
+  const resEgfr = runVirtualHtsFunnel(parsed300, egfr);
+  assert.equal(resGck.totalInputCount, 300);
+  assert.equal(resGck.targetSymbol, gck.symbol);
+  assert.equal(resEgfr.targetSymbol, egfr.symbol);
+
+  // Target-specific MoA calibration must change screening scores between GCK and EGFR
+  const avgGck =
+    resGck.points.reduce((s, p) => s + p.mpoScore, 0) / Math.max(1, resGck.points.length);
+  const avgEgfr =
+    resEgfr.points.reduce((s, p) => s + p.mpoScore, 0) / Math.max(1, resEgfr.points.length);
+  assert.notEqual(
+    Number(avgGck.toFixed(2)),
+    Number(avgEgfr.toFixed(2)),
+    'Expected GCK and EGFR vHTS MPO scoring to differ'
+  );
+
+  const synced12 = selectVhtsWorkspaceSyncHits(resGck, 12);
+  assert.equal(synced12.length, 12);
+  assert.equal(new Set(synced12.map((c) => c.smiles)).size, 12);
+
+  // Even under impossible strict thresholds (0 passing), fallback still returns valid highest-MPO hits
+  const strictRes = runVirtualHtsFunnel(parsed300.slice(0, 10), gck, { minMpoScore: 999 });
+  assert.equal(strictRes.passedCount, 0);
+  const fallbackHits = selectVhtsWorkspaceSyncHits(strictRes, 5);
+  assert.equal(fallbackHits.length, 5);
 });
 
 test('V117_COPY has exact nested key parity across zh, ja, and en', () => {

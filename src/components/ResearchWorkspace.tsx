@@ -1,10 +1,51 @@
-import React, { useState } from 'react';
-import { ArrowRight, Plus, Save, Trash2 } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileDown,
+  FileSpreadsheet,
+  Filter,
+  Plus,
+  Save,
+  Scissors,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { MAX_WORKSPACE_CANDIDATES } from '../scientific/batchImport';
+import {
+  buildCandidatesSubsetCsv,
+  buildEvaluationLookup,
+  computeCandidateFilterCounts,
+  filterCandidatesByTriage,
+  keepTopNCandidates,
+  pruneHighRiskOrVetoCandidates,
+  removeSelectedCandidates,
+  type CandidateQuickFilter,
+} from '../scientific/batchTriage';
+import { exportCandidatesSdf } from '../scientific/chemExport';
 import { useI18n } from '../i18n/I18nContext';
 import { ADVANCED_TRANSLATIONS } from '../i18n/advancedTranslations';
+import { V117_COPY } from '../i18n/v117Translations';
+import { V122_COPY } from '../i18n/v122Translations';
+import { V124_COPY } from '../i18n/v124Translations';
+import {
+  buildSessionSnapshotJson,
+  parseAndValidateSessionSnapshot,
+  type ResearchSessionSnapshot,
+} from '../scientific/v122Engine';
+import type { VhtsInputCompound, VhtsScreeningResult } from '../scientific/v117Engine';
 import { BatchImportPanel } from './BatchImportPanel';
 import { LiveBiomedLookup } from './LiveBiomedLookup';
-import { VhtsFunnelCard } from './VhtsFunnelCard';
+import { LiveBioDatabasesCard } from './LiveBioDatabasesCard';
+import { MoaLeadOptimizerCard } from './MoaLeadOptimizerCard';
+import { TargetMechanismKineticsCard } from './TargetMechanismKineticsCard';
+import { VhtsFunnelCard, type LiftedVhtsSession } from './VhtsFunnelCard';
+import { downloadResearchDossierXlsx } from '../scientific/xlsxExport';
+import type { WetLabMeasurement } from '../scientific/dmtaEngine';
 import {
   getLocalizedTarget,
   getLocalizedTargets,
@@ -32,6 +73,7 @@ interface ResearchWorkspaceProps {
   candidates: CandidateInputItem[];
   onAddCandidate: (name: string, smiles: string) => string | null;
   onBatchImportCandidates: (items: CandidateInputItem[]) => void;
+  onReplaceCandidates?: (items: CandidateInputItem[], reasonLabel?: string) => void;
   onRemoveCandidate: (id: string) => void;
   researchGoal: string;
   onChangeResearchGoal: (goal: string) => void;
@@ -39,6 +81,8 @@ interface ResearchWorkspaceProps {
   onToggleTask: (key: keyof ResearchTaskFlags) => void;
   onRunWorkflow: () => void;
   isRunning: boolean;
+  batchProgress?: { completed: number; total: number; stage: string } | null;
+  onCancelWorkflow?: () => void;
   onSaveRun: () => Promise<void>;
   isSavingRun: boolean;
   saveFeedback: string | null;
@@ -52,6 +96,17 @@ interface ResearchWorkspaceProps {
     targetSymbol: string;
   }) => void;
   pinnedSmilesSet?: Set<string>;
+  onRestoreSessionSnapshot?: (snapshot: ResearchSessionSnapshot) => void;
+  vhtsSession?: LiftedVhtsSession | null;
+  onRunVhtsScreening?: (payload: {
+    source: 'builtin' | 'custom';
+    compounds: VhtsInputCompound[];
+    autoSync: boolean;
+    syncLimit: number;
+    syncMode: 'replace' | 'append';
+  }) => { result: VhtsScreeningResult; durationMs: number; syncedCount: number };
+  onRestoreDefaultCandidates?: () => void;
+  wetLabMeasurements?: WetLabMeasurement[];
 }
 
 export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
@@ -62,6 +117,7 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
   candidates,
   onAddCandidate,
   onBatchImportCandidates,
+  onReplaceCandidates,
   onRemoveCandidate,
   researchGoal,
   onChangeResearchGoal,
@@ -69,6 +125,8 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
   onToggleTask,
   onRunWorkflow,
   isRunning,
+  batchProgress,
+  onCancelWorkflow,
   onSaveRun,
   isSavingRun,
   saveFeedback,
@@ -77,13 +135,252 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
   onInspectMolecule,
   onPinMolecule,
   pinnedSmilesSet,
+  onRestoreSessionSnapshot,
+  vhtsSession,
+  onRunVhtsScreening,
+  onRestoreDefaultCandidates,
+  wetLabMeasurements = [],
 }) => {
   const { locale, t } = useI18n();
   const adv = ADVANCED_TRANSLATIONS[locale];
+  const v117Vhts = V117_COPY[locale].vhtsFunnel;
+  const v122Sar = V122_COPY[locale].sarAndArchive;
   const [newName, setNewName] = useState('');
   const [newSmiles, setNewSmiles] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
   const [showFullSeq, setShowFullSeq] = useState(false);
+  const [snapshotNotice, setSnapshotNotice] = useState<{ kind: 'ok' | 'err'; msg: string } | null>(null);
+  const [candidateSearch, setCandidateSearch] = useState('');
+  const [candidateFilter, setCandidateFilter] = useState<CandidateQuickFilter>('ALL');
+  const [selectedCandidateIds, setSelectedCandidateIds] = useState<Set<string>>(() => new Set());
+  const [candidatePageSize, setCandidatePageSize] = useState<'all' | 50 | 100>('all');
+  const [candidatePage, setCandidatePage] = useState(1);
+  const [rankingPageSize, setRankingPageSize] = useState<25 | 50 | 100 | 'all'>(25);
+  const [rankingPage, setRankingPage] = useState(1);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const evaluationLookup = useMemo(
+    () => buildEvaluationLookup(currentRun.evaluations),
+    [currentRun.evaluations]
+  );
+
+  const filterCounts = useMemo(
+    () => computeCandidateFilterCounts(candidates, currentRun.evaluations),
+    [candidates, currentRun.evaluations]
+  );
+
+  const filteredCandidates = useMemo(
+    () =>
+      filterCandidatesByTriage(
+        candidates,
+        currentRun.evaluations,
+        candidateFilter,
+        candidateSearch,
+        (item) => localizeCandidateName(item.id, item.name, locale)
+      ),
+    [candidates, currentRun.evaluations, candidateFilter, candidateSearch, locale]
+  );
+
+  const activeSelectedIds = useMemo(() => {
+    const valid = new Set(candidates.map((c) => c.id));
+    const next = new Set<string>();
+    for (const id of selectedCandidateIds) {
+      if (valid.has(id)) next.add(id);
+    }
+    return next;
+  }, [candidates, selectedCandidateIds]);
+
+  const toggleSelectCandidate = (id: string) => {
+    setSelectedCandidateIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleToggleSelectAllFiltered = () => {
+    const filteredIds = filteredCandidates.map((e) => e.item.id);
+    const allSelected =
+      filteredIds.length > 0 && filteredIds.every((id) => activeSelectedIds.has(id));
+    setSelectedCandidateIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        filteredIds.forEach((id) => next.delete(id));
+      } else {
+        filteredIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
+
+  const handleBulkPruneHighRisk = () => {
+    if (!onReplaceCandidates) return;
+    const { next: kept, removedCount } = pruneHighRiskOrVetoCandidates(
+      candidates,
+      currentRun.evaluations
+    );
+    if (removedCount === 0) {
+      setSnapshotNotice({
+        kind: 'ok',
+        msg: locale === 'en' ? 'No high-risk or mechanism-vetoed candidates to remove.' : '当前列表无高风险或机制否决分子可剔除。',
+      });
+      return;
+    }
+    onReplaceCandidates(kept, `Pruned ${removedCount} high-risk/vetoed`);
+    setSelectedCandidateIds(new Set());
+    setCandidateFilter('ALL');
+    setSnapshotNotice({
+      kind: 'ok',
+      msg:
+        locale === 'en'
+          ? `Removed ${removedCount} high-risk/vetoed candidates (${kept.length} remaining).`
+          : `已一键剔除 ${removedCount} 条高风险/过激否决分子，剩余 ${kept.length} 条。`,
+    });
+  };
+
+  const handleBulkKeepTop30 = () => {
+    if (!onReplaceCandidates) return;
+    const { next: kept, removedCount } = keepTopNCandidates(candidates, currentRun.evaluations, 30);
+    if (removedCount === 0) return;
+    onReplaceCandidates(kept, `Kept Top ${kept.length}`);
+    setSelectedCandidateIds(new Set());
+    setCandidateFilter('ALL');
+    setSnapshotNotice({
+      kind: 'ok',
+      msg:
+        locale === 'en'
+          ? `Retained Top ${kept.length} ranked candidates (trimmed ${removedCount}).`
+          : `已仅保留排名前 ${kept.length} 条候选分子（精简 ${removedCount} 条）。`,
+    });
+  };
+
+  const handleBulkRemoveSelected = () => {
+    if (!onReplaceCandidates || activeSelectedIds.size === 0) return;
+    const { next: kept, removedCount } = removeSelectedCandidates(candidates, activeSelectedIds);
+    onReplaceCandidates(kept, `Removed ${removedCount} selected`);
+    setSelectedCandidateIds(new Set());
+    setSnapshotNotice({
+      kind: 'ok',
+      msg:
+        locale === 'en'
+          ? `Removed ${removedCount} selected candidates (${kept.length} remaining).`
+          : `已删除所选 ${removedCount} 条候选分子，剩余 ${kept.length} 条。`,
+    });
+  };
+
+  const triggerDownloadText = (content: string, filename: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const getExportSubset = (): CandidateInputItem[] => {
+    if (activeSelectedIds.size > 0) {
+      return candidates.filter((c) => activeSelectedIds.has(c.id));
+    }
+    return filteredCandidates.map((e) => e.item);
+  };
+
+  const handleExportSubsetCsv = () => {
+    const subset = getExportSubset();
+    const csv = buildCandidatesSubsetCsv(subset, currentRun.evaluations, selectedTarget.symbol);
+    const slug = selectedTarget.symbol.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    triggerDownloadText(csv, `${slug}_candidates_${subset.length}.csv`, 'text/csv;charset=utf-8');
+    setSnapshotNotice({
+      kind: 'ok',
+      msg:
+        locale === 'en'
+          ? `Exported ${subset.length} candidates to CSV.`
+          : `已导出 ${subset.length} 条候选分子 CSV 列表。`,
+    });
+  };
+
+  const handleExportSubsetSdf = () => {
+    const subset = getExportSubset();
+    const subsetEvals = subset
+      .map((c) => evaluationLookup.get(c.id))
+      .filter((ev): ev is NonNullable<typeof ev> => Boolean(ev));
+    if (subsetEvals.length === 0) {
+      setSnapshotNotice({
+        kind: 'err',
+        msg: locale === 'en' ? 'Run evaluation first to generate 3D-ready SDF coordinates.' : '请先运行评估工作流以生成可导出的 SDF 分子数据。',
+      });
+      return;
+    }
+    const sdf = exportCandidatesSdf(subsetEvals, selectedTarget);
+    const slug = selectedTarget.symbol.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    triggerDownloadText(sdf, `${slug}_candidates_${subsetEvals.length}.sdf`, 'chemical/x-mdl-sdfile;charset=utf-8');
+    setSnapshotNotice({
+      kind: 'ok',
+      msg:
+        locale === 'en'
+          ? `Exported ${subsetEvals.length} evaluated candidates to SDF.`
+          : `已导出 ${subsetEvals.length} 条候选分子至标准 SDF 结构文件。`,
+    });
+  };
+
+  const candidateTotalPages =
+    candidatePageSize === 'all'
+      ? 1
+      : Math.max(1, Math.ceil(filteredCandidates.length / candidatePageSize));
+  const safeCandidatePage = Math.min(candidatePage, candidateTotalPages);
+  const visibleCandidates = useMemo(() => {
+    if (candidatePageSize === 'all') return filteredCandidates;
+    const start = (safeCandidatePage - 1) * candidatePageSize;
+    return filteredCandidates.slice(start, start + candidatePageSize);
+  }, [filteredCandidates, candidatePageSize, safeCandidatePage]);
+
+  const rankingTotalPages =
+    rankingPageSize === 'all'
+      ? 1
+      : Math.max(1, Math.ceil(currentRun.evaluations.length / rankingPageSize));
+  const safeRankingPage = Math.min(rankingPage, rankingTotalPages);
+  const visibleEvaluations = useMemo(() => {
+    if (rankingPageSize === 'all') return currentRun.evaluations;
+    const start = (safeRankingPage - 1) * rankingPageSize;
+    return currentRun.evaluations.slice(start, start + rankingPageSize);
+  }, [currentRun.evaluations, rankingPageSize, safeRankingPage]);
+
+  const handleExportSessionJson = () => {
+    const json = buildSessionSnapshotJson({
+      target: selectedTarget,
+      researchGoal,
+      candidates,
+      tasks,
+    });
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${currentRun.researchId}_${selectedTarget.symbol.replace(/[^a-zA-Z0-9_-]+/g, '_')}_session.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setSnapshotNotice({ kind: 'ok', msg: v122Sar.exportSuccess });
+  };
+
+  const handleImportSessionFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const text = await file.text();
+    const res = parseAndValidateSessionSnapshot(text);
+    if (!res.ok) {
+      setSnapshotNotice({ kind: 'err', msg: res.error });
+      return;
+    }
+    if (onRestoreSessionSnapshot) {
+      onRestoreSessionSnapshot(res.snapshot);
+      setSnapshotNotice({
+        kind: 'ok',
+        msg: `${v122Sar.importSuccessPrefix}${res.snapshot.target.symbol} (${res.snapshot.candidates.length})`,
+      });
+    }
+  };
 
   const localizedTargets = getLocalizedTargets(locale);
   const allDropdownTargets = [...localizedTargets, ...customTargets];
@@ -138,8 +435,22 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
           <div className="h-7 w-px bg-slate-200" aria-hidden="true" />
           <div>
             <div className="text-slate-400">{t.workspace.candidateCount}</div>
-            <div className="font-mono font-semibold text-sm tabular-nums text-slate-900">
-              {candidates.length} {t.workspace.candidateUnit}
+            <div
+              data-testid="workspace-candidate-count"
+              className="font-mono font-semibold text-sm tabular-nums text-slate-900 flex items-center gap-1.5"
+            >
+              <span>
+                {candidates.length} {t.workspace.candidateUnit}
+              </span>
+              {currentRun.vhtsSummary && (
+                <span
+                  data-testid="workspace-vhts-badge"
+                  className="text-[10px] px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 font-semibold"
+                >
+                  {v117Vhts.vhtsBadgePrefix} {currentRun.vhtsSummary.totalInputCount}→
+                  {currentRun.vhtsSummary.syncedCount}
+                </span>
+              )}
             </div>
           </div>
           <div className="h-7 w-px bg-slate-200" aria-hidden="true" />
@@ -159,8 +470,77 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
             <Save className="w-3.5 h-3.5 text-blue-700" />
             <span>{isSavingRun ? adv.auth.savingRunBtn : adv.auth.saveRunBtn}</span>
           </button>
+          <button
+            type="button"
+            data-testid="export-xlsx-dossier-btn"
+            onClick={() => {
+              const filename = downloadResearchDossierXlsx({
+                run: currentRun,
+                researchGoal,
+                wetLabMeasurements,
+              });
+              setSnapshotNotice({
+                kind: 'ok',
+                msg:
+                  locale === 'en'
+                    ? `Exported multi-sheet Excel dossier (${filename})`
+                    : `已导出多工作表 Excel 科研包：${filename}`,
+              });
+            }}
+            className="h-9 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+            <span>{locale === 'en' ? 'Excel (.xlsx)' : '导出 Excel (.xlsx)'}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="session-export-json-btn"
+            onClick={handleExportSessionJson}
+            className="h-9 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5 text-slate-600" />
+            <span>{v122Sar.exportSessionBtn}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="session-import-json-btn"
+            onClick={() => fileInputRef.current?.click()}
+            className="h-9 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Upload className="w-3.5 h-3.5 text-slate-600" />
+            <span>{v122Sar.importSessionBtn}</span>
+          </button>
+          <input
+            ref={fileInputRef}
+            data-testid="session-import-json-input"
+            type="file"
+            accept="application/json,.json"
+            onChange={handleImportSessionFile}
+            className="hidden"
+          />
         </div>
       </div>
+
+      {snapshotNotice && (
+        <div
+          role="status"
+          data-testid="session-snapshot-notice"
+          className={`text-xs font-medium rounded-md px-3.5 py-2 flex items-center justify-between gap-3 border ${
+            snapshotNotice.kind === 'ok'
+              ? 'text-blue-800 bg-blue-50 border-blue-200'
+              : 'text-rose-800 bg-rose-50 border-rose-200'
+          }`}
+        >
+          <span>{snapshotNotice.kind === 'ok' ? '● ' : '✖ '}{snapshotNotice.msg}</span>
+          <button
+            type="button"
+            onClick={() => setSnapshotNotice(null)}
+            className="text-xs underline cursor-pointer shrink-0"
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {saveFeedback && (
         <div
@@ -237,54 +617,340 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
 
           {/* Step 2: Candidate Molecules Batch */}
           <div className="p-5 space-y-3">
-            <div className="flex items-baseline justify-between">
-              <h2 className="text-sm font-semibold text-slate-900">
-                {t.workspace.sec02Title}
-              </h2>
-              <span className="text-xs font-mono tabular-nums text-slate-500">
-                {candidates.length} / 20
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  {t.workspace.sec02Title}
+                </h2>
+                {currentRun.vhtsSummary && onRestoreDefaultCandidates && (
+                  <button
+                    type="button"
+                    data-testid="workspace-restore-default-btn"
+                    onClick={onRestoreDefaultCandidates}
+                    className="text-[11px] font-medium text-blue-700 hover:underline cursor-pointer"
+                  >
+                    {v117Vhts.restoreDefaultBtn}
+                  </button>
+                )}
+              </div>
+              <span
+                data-testid="candidate-list-capacity"
+                className="text-xs font-mono tabular-nums text-slate-500"
+              >
+                {candidates.length} / {MAX_WORKSPACE_CANDIDATES}
               </span>
             </div>
 
-            <ul className="divide-y divide-slate-100 border border-slate-200 rounded-md overflow-hidden">
-              {candidates.map((c) => {
-                const displayName = localizeCandidateName(c.id, c.name, locale);
-                return (
-                  <li
-                    key={c.id}
-                    className="px-3 py-2.5 flex items-center justify-between gap-3 bg-white hover:bg-slate-50 transition-colors"
+            {/* Quick-Filter Triage Bar & Bulk Actions */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Candidate quick filters">
+                {(
+                  [
+                    {
+                      key: 'ALL' as const,
+                      label: locale === 'en' ? 'All' : locale === 'ja' ? '全て' : '全部',
+                      count: filterCounts.ALL,
+                    },
+                    {
+                      key: 'LOW_RISK' as const,
+                      label: locale === 'en' ? 'Low Risk' : locale === 'ja' ? '低リスク' : '低风险',
+                      count: filterCounts.LOW_RISK,
+                    },
+                    {
+                      key: 'MOA_OPTIMAL' as const,
+                      label: locale === 'en' ? 'MoA Pass' : locale === 'ja' ? '機序適合' : '机制通过',
+                      count: filterCounts.MOA_OPTIMAL,
+                    },
+                    {
+                      key: 'LIPINSKI_ZERO' as const,
+                      label: 'Lipinski 0',
+                      count: filterCounts.LIPINSKI_ZERO,
+                    },
+                    {
+                      key: 'HIGH_RISK_OR_VETO' as const,
+                      label: locale === 'en' ? 'High Risk/Veto' : locale === 'ja' ? '高リスク/棄却' : '高风险/过激',
+                      count: filterCounts.HIGH_RISK_OR_VETO,
+                    },
+                  ] as const
+                ).map((tab) => {
+                  const active = candidateFilter === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      data-testid={`candidate-filter-${tab.key.toLowerCase()}`}
+                      onClick={() => {
+                        setCandidateFilter(tab.key);
+                        setCandidatePage(1);
+                      }}
+                      className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                        active
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : tab.key === 'HIGH_RISK_OR_VETO' && tab.count > 0
+                            ? 'bg-rose-50/70 text-rose-700 border-rose-200 hover:bg-rose-100/70'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span className="font-mono tabular-nums opacity-80">{tab.count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-1.5 bg-slate-50 border border-slate-200 rounded-md px-2.5 py-1.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="select-all-filtered-btn"
+                    onClick={handleToggleSelectAllFiltered}
+                    className="px-2 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-medium cursor-pointer"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onInspectMolecule(c.smiles, displayName)}
-                          className="text-xs font-semibold text-slate-900 hover:text-blue-700 truncate cursor-pointer text-left"
-                          title={t.workspace.inspectTooltip}
-                        >
-                          {displayName}
-                        </button>
-                        <span className="text-[11px] font-mono text-slate-400 shrink-0">
-                          {c.id}
-                        </span>
-                      </div>
-                      <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
-                        {c.smiles}
-                      </p>
-                    </div>
+                    {filteredCandidates.length > 0 &&
+                    filteredCandidates.every((e) => activeSelectedIds.has(e.item.id))
+                      ? locale === 'en'
+                        ? 'Unselect'
+                        : '取消全选'
+                      : locale === 'en'
+                        ? 'Select Filtered'
+                        : '全选当前'}
+                  </button>
+                  {activeSelectedIds.size > 0 && onReplaceCandidates && (
                     <button
                       type="button"
-                      onClick={() => onRemoveCandidate(c.id)}
-                      disabled={candidates.length <= 1}
-                      aria-label={`${t.workspace.removeCandidatePrefix} ${displayName}`}
-                      className="p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30 rounded cursor-pointer shrink-0"
+                      data-testid="remove-selected-candidates-btn"
+                      onClick={handleBulkRemoveSelected}
+                      className="px-2 py-0.5 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-medium cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {locale === 'en'
+                        ? `Delete (${activeSelectedIds.size})`
+                        : `删除所选 (${activeSelectedIds.size})`}
                     </button>
-                  </li>
-                );
-              })}
+                  )}
+                  {onReplaceCandidates && filterCounts.HIGH_RISK_OR_VETO > 0 && (
+                    <button
+                      type="button"
+                      data-testid="prune-high-risk-btn"
+                      onClick={handleBulkPruneHighRisk}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-medium cursor-pointer"
+                    >
+                      <Scissors className="w-3 h-3" />
+                      <span>{locale === 'en' ? 'Prune Risk/Veto' : '剔除高风险/过激'}</span>
+                    </button>
+                  )}
+                  {onReplaceCandidates && candidates.length > 30 && (
+                    <button
+                      type="button"
+                      data-testid="keep-top30-btn"
+                      onClick={handleBulkKeepTop30}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 font-medium cursor-pointer"
+                    >
+                      <Filter className="w-3 h-3" />
+                      <span>{locale === 'en' ? 'Keep Top 30' : '仅留 Top 30'}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="export-subset-csv-btn"
+                    onClick={handleExportSubsetCsv}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-medium cursor-pointer"
+                    title={locale === 'en' ? 'Export filtered or selected CSV' : '导出当前筛选/所选子集 CSV'}
+                  >
+                    <FileDown className="w-3 h-3" />
+                    <span>CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="export-subset-sdf-btn"
+                    onClick={handleExportSubsetSdf}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-medium cursor-pointer"
+                    title={locale === 'en' ? 'Export filtered or selected SDF' : '导出当前筛选/所选子集 SDF'}
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>SDF</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {candidates.length > 8 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[160px]">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    data-testid="candidate-list-search"
+                    value={candidateSearch}
+                    onChange={(e) => {
+                      setCandidateSearch(e.target.value);
+                      setCandidatePage(1);
+                    }}
+                    placeholder={
+                      locale === 'ja'
+                        ? '名称・ID・SMILES で検索...'
+                        : locale === 'en'
+                          ? 'Filter by name, ID, or SMILES...'
+                          : '搜索分子名称、ID 或 SMILES...'
+                    }
+                    aria-label={
+                      locale === 'ja'
+                        ? '候補分子を検索'
+                        : locale === 'en'
+                          ? 'Filter candidate molecules'
+                          : '筛选候选分子列表'
+                    }
+                    className="w-full h-8 pl-8 pr-2.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <select
+                  aria-label={
+                    locale === 'ja'
+                      ? '表示件数'
+                      : locale === 'en'
+                        ? 'Candidate list display mode'
+                        : '候选分子显示模式'
+                  }
+                  data-testid="candidate-list-viewmode"
+                  value={String(candidatePageSize)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCandidatePageSize(val === 'all' ? 'all' : (Number(val) as 50 | 100));
+                    setCandidatePage(1);
+                  }}
+                  className="h-8 px-2 text-[11px] font-mono bg-white border border-slate-200 rounded-md text-slate-700"
+                >
+                  <option value="all">
+                    {locale === 'ja'
+                      ? `全件表示 (${filteredCandidates.length})`
+                      : locale === 'en'
+                        ? `Show all (${filteredCandidates.length})`
+                        : `全部显示 (${filteredCandidates.length})`}
+                  </option>
+                  <option value="50">50 / {locale === 'en' ? 'page' : '页'}</option>
+                  <option value="100">100 / {locale === 'en' ? 'page' : '页'}</option>
+                </select>
+              </div>
+            )}
+
+            <ul
+              data-testid="candidate-smiles-list"
+              className="divide-y divide-slate-100 border border-slate-200 rounded-md overflow-hidden max-h-[420px] overflow-y-auto"
+            >
+              {visibleCandidates.length === 0 ? (
+                <li className="px-3 py-6 text-center text-xs text-slate-500 bg-white">
+                  {locale === 'ja'
+                    ? '一致する候補分子がありません'
+                    : locale === 'en'
+                      ? 'No candidate molecules match your filter'
+                      : '未找到匹配的候选分子'}
+                </li>
+              ) : (
+                visibleCandidates.map(({ item: c, index, evaluation }) => {
+                  const displayName = localizeCandidateName(c.id, c.name, locale);
+                  const isChecked = activeSelectedIds.has(c.id);
+                  const isVeto = evaluation?.mechanismProfile?.verdict === 'LIABILITY_VETO';
+                  return (
+                    <li
+                      key={c.id}
+                      data-testid="candidate-list-item"
+                      className={`px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                        isChecked ? 'bg-blue-50/50' : 'bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleSelectCandidate(c.id)}
+                        aria-label={`Select ${displayName}`}
+                        className="rounded border-slate-300 text-blue-700 focus:ring-blue-600 shrink-0 cursor-pointer"
+                      />
+                      <span className="text-[10.5px] font-mono tabular-nums text-slate-400 w-7 shrink-0 text-right">
+                        #{index}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onInspectMolecule(c.smiles, displayName)}
+                            className="text-xs font-semibold text-slate-900 hover:text-blue-700 truncate cursor-pointer text-left"
+                            title={t.workspace.inspectTooltip}
+                          >
+                            {displayName}
+                          </button>
+                          {evaluation && (
+                            <span
+                              className={`text-[10.5px] font-mono tabular-nums shrink-0 ${
+                                isVeto
+                                  ? 'text-rose-600 font-semibold'
+                                  : evaluation.compositeScore >= 72
+                                    ? 'text-emerald-700 font-semibold'
+                                    : 'text-slate-500'
+                              }`}
+                            >
+                              {evaluation.compositeScore.toFixed(1)}
+                            </span>
+                          )}
+                          <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                            {c.id}
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                          {c.smiles}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveCandidate(c.id)}
+                        disabled={candidates.length <= 1}
+                        aria-label={`${t.workspace.removeCandidatePrefix} ${displayName}`}
+                        className="p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30 rounded cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </li>
+                  );
+                })
+              )}
             </ul>
+
+            {candidatePageSize !== 'all' && candidateTotalPages > 1 && (
+              <div
+                data-testid="candidate-list-pagination"
+                className="flex items-center justify-between text-[11px] text-slate-600"
+              >
+                <span className="font-mono tabular-nums">
+                  {(safeCandidatePage - 1) * candidatePageSize + 1}–
+                  {Math.min(safeCandidatePage * candidatePageSize, filteredCandidates.length)} /{' '}
+                  {filteredCandidates.length}
+                </span>
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={safeCandidatePage <= 1}
+                    onClick={() => setCandidatePage((p) => Math.max(1, p - 1))}
+                    aria-label="Previous candidate page"
+                    className="h-7 px-2 inline-flex items-center rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="font-mono tabular-nums px-1.5">
+                    {safeCandidatePage} / {candidateTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeCandidatePage >= candidateTotalPages}
+                    onClick={() => setCandidatePage((p) => Math.min(candidateTotalPages, p + 1))}
+                    aria-label="Next candidate page"
+                    className="h-7 px-2 inline-flex items-center rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
 
             <form onSubmit={handleAdd} className="space-y-2 pt-1">
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
@@ -369,7 +1035,7 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
               ))}
             </div>
 
-            <div className="pt-2">
+            <div className="pt-2 space-y-2">
               <button
                 type="button"
                 onClick={onRunWorkflow}
@@ -378,7 +1044,40 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
               >
                 {isRunning ? t.workspace.runningWorkflowBtn : t.workspace.runWorkflowBtn}
               </button>
-              <p className="mt-2 text-[11px] text-slate-500 leading-relaxed">
+              {isRunning && batchProgress && (
+                <div
+                  data-testid="workflow-progress-bar"
+                  className="bg-slate-50 border border-slate-200 rounded-md p-2.5 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between text-[11px] text-slate-700">
+                    <span className="font-medium truncate">{batchProgress.stage}</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono tabular-nums text-blue-700 font-semibold">
+                        {batchProgress.completed} / {batchProgress.total}
+                      </span>
+                      {onCancelWorkflow && (
+                        <button
+                          type="button"
+                          onClick={onCancelWorkflow}
+                          className="inline-flex items-center gap-0.5 text-rose-600 hover:underline cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                          <span>{locale === 'en' ? 'Cancel' : '取消'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-blue-700 rounded-full transition-all duration-150"
+                      style={{
+                        width: `${Math.min(100, Math.round((batchProgress.completed / Math.max(1, batchProgress.total)) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+              <p className="text-[11px] text-slate-500 leading-relaxed">
                 {t.workspace.scopeNotice}
               </p>
             </div>
@@ -460,8 +1159,9 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
 
           {/* Multi-Agent Execution Trace */}
           <section
+            id="workspace-agent-trace"
             aria-label={t.workspace.agentTraceAria}
-            className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
+            className="bg-white border border-slate-200 rounded-lg p-5 space-y-4 scroll-mt-24"
           >
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
@@ -490,38 +1190,53 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
-                  {currentRun.agentLogs.map((log) => (
-                    <tr key={log.executionId} className="hover:bg-slate-50/80">
-                      <td className="py-2.5 pr-3 whitespace-nowrap">
-                        <div className="font-semibold text-slate-900">{log.agentName}</div>
-                        <div className="text-[11px] text-slate-500">{log.roleZh}</div>
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
-                        {translateExecutionMode(log.executionMode, locale)}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700 whitespace-nowrap">
-                        {log.toolName}
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-600 max-w-[240px]">
-                        {log.outputSummary}
-                      </td>
-                      <td className="py-2.5 pl-3 text-right whitespace-nowrap font-mono tabular-nums">
-                        <span
-                          className={
-                            log.status === '已完成'
-                              ? 'text-emerald-700'
-                              : log.status === '告警'
-                                ? 'text-amber-700'
-                                : 'text-blue-700'
-                          }
-                        >
-                          {log.status === '已完成' ? '● ' : log.status === '告警' ? '▲ ' : '○ '}
-                          {translateAgentStatus(log.status, locale)}
-                        </span>
-                        <span className="text-slate-400 ml-2">{log.durationMs}ms</span>
-                      </td>
-                    </tr>
-                  ))}
+                  {currentRun.agentLogs.map((log) => {
+                    const isVhtsRow = log.agentName === 'vHTS Triage Agent';
+                    return (
+                      <tr
+                        key={log.executionId}
+                        data-testid={isVhtsRow ? 'agent-log-vhts' : undefined}
+                        className={
+                          isVhtsRow ? 'bg-blue-50/60 hover:bg-blue-50' : 'hover:bg-slate-50/80'
+                        }
+                      >
+                        <td className="py-2.5 pr-3 whitespace-nowrap">
+                          <div
+                            className={`font-semibold ${
+                              isVhtsRow ? 'text-blue-900' : 'text-slate-900'
+                            }`}
+                          >
+                            {log.agentName}
+                          </div>
+                          <div className="text-[11px] text-slate-500">{log.roleZh}</div>
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
+                          {translateExecutionMode(log.executionMode, locale)}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                          {log.toolName}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 max-w-[260px]">
+                          {log.outputSummary}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right whitespace-nowrap font-mono tabular-nums">
+                          <span
+                            className={
+                              log.status === '已完成'
+                                ? 'text-emerald-700'
+                                : log.status === '告警'
+                                  ? 'text-amber-700'
+                                  : 'text-blue-700'
+                            }
+                          >
+                            {log.status === '已完成' ? '● ' : log.status === '告警' ? '▲ ' : '○ '}
+                            {translateAgentStatus(log.status, locale)}
+                          </span>
+                          <span className="text-slate-400 ml-2">{log.durationMs}ms</span>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -561,9 +1276,9 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto max-h-[560px] overflow-y-auto">
               <table className="w-full text-left border-collapse">
-                <thead>
+                <thead className="sticky top-0 bg-white z-10">
                   <tr className="border-b border-slate-200 text-[11px] font-medium text-slate-500">
                     <th className="py-2 pr-3">{t.workspace.colRank}</th>
                     <th className="py-2 px-3">{t.workspace.colCandidate}</th>
@@ -574,10 +1289,10 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
-                  {currentRun.evaluations.map((ev) => {
+                  {visibleEvaluations.map((ev) => {
                     const displayName = localizeCandidateName(ev.moleculeId, ev.name, locale);
                     return (
-                      <tr key={ev.moleculeId} className="hover:bg-slate-50">
+                      <tr key={ev.moleculeId} data-testid={`workspace-rank-row-${ev.rank}`} className="hover:bg-slate-50">
                         <td className="py-2.5 pr-3 font-mono font-semibold text-slate-900 tabular-nums">
                           #{ev.rank}
                         </td>
@@ -593,6 +1308,19 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
                             {translatePriorityTier(ev.priorityTier, locale)} · Lipinski {ev.descriptors.lipinski.violations}{' '}
                             {t.workspace.violationsText}
                           </div>
+                          {ev.mechanismProfile && (
+                            <div
+                              className={`text-[11px] font-medium mt-0.5 ${
+                                ev.mechanismProfile.verdict === 'OPTIMAL'
+                                  ? 'text-emerald-700'
+                                  : ev.mechanismProfile.verdict === 'LIABILITY_VETO'
+                                    ? 'text-rose-700'
+                                    : 'text-blue-700'
+                              }`}
+                            >
+                              {ev.mechanismProfile.shortTag[locale]}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
                           {ev.descriptors.molecularWeight.toFixed(2)}
@@ -618,8 +1346,15 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
                             {translateRiskLevel(ev.tox21.overallRiskLevel, locale)}
                           </span>
                         </td>
-                        <td className="py-2.5 pl-3 text-right font-mono font-semibold tabular-nums text-slate-900">
-                          {ev.compositeScore.toFixed(1)}
+                        <td className="py-2.5 pl-3 text-right font-mono tabular-nums">
+                          <div className="font-semibold text-slate-900">
+                            {ev.compositeScore.toFixed(1)}
+                          </div>
+                          {ev.physChemScore !== undefined && Math.abs(ev.physChemScore - ev.compositeScore) >= 0.2 && (
+                            <div className="text-[10.5px] text-slate-400">
+                              {V124_COPY[locale].workspace.physChemShort} {ev.physChemScore.toFixed(1)}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );
@@ -627,13 +1362,113 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
                 </tbody>
               </table>
             </div>
+
+            {currentRun.evaluations.length > 25 && (
+              <div
+                data-testid="workspace-ranking-pagination"
+                className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs text-slate-600"
+              >
+                <span className="font-mono tabular-nums text-[11px]">
+                  {rankingPageSize === 'all'
+                    ? `1–${currentRun.evaluations.length} / ${currentRun.evaluations.length}`
+                    : `${(safeRankingPage - 1) * rankingPageSize + 1}–${Math.min(
+                        safeRankingPage * rankingPageSize,
+                        currentRun.evaluations.length
+                      )} / ${currentRun.evaluations.length}`}
+                </span>
+                <div className="flex items-center gap-2">
+                  <select
+                    aria-label="Ranking page size"
+                    value={String(rankingPageSize)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setRankingPageSize(v === 'all' ? 'all' : (Number(v) as 25 | 50 | 100));
+                      setRankingPage(1);
+                    }}
+                    className="h-7 px-2 text-[11px] font-mono bg-white border border-slate-200 rounded text-slate-700"
+                  >
+                    <option value="25">25 / {locale === 'en' ? 'page' : '页'}</option>
+                    <option value="50">50 / {locale === 'en' ? 'page' : '页'}</option>
+                    <option value="100">100 / {locale === 'en' ? 'page' : '页'}</option>
+                    <option value="all">
+                      {locale === 'ja'
+                        ? `全件 (${currentRun.evaluations.length})`
+                        : locale === 'en'
+                          ? `All (${currentRun.evaluations.length})`
+                          : `全部 (${currentRun.evaluations.length})`}
+                    </option>
+                  </select>
+                  {rankingPageSize !== 'all' && rankingTotalPages > 1 && (
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={safeRankingPage <= 1}
+                        onClick={() => setRankingPage((p) => Math.max(1, p - 1))}
+                        aria-label="Previous ranking page"
+                        className="h-7 px-2 inline-flex items-center rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="font-mono tabular-nums text-[11px] px-1">
+                        {safeRankingPage} / {rankingTotalPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safeRankingPage >= rankingTotalPages}
+                        onClick={() => setRankingPage((p) => Math.min(rankingTotalPages, p + 1))}
+                        aria-label="Next ranking page"
+                        className="h-7 px-2 inline-flex items-center rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </section>
         </div>
       </div>
 
-      {/* v1.17.0: Batch Virtual HTS Funnel & 2D Chemical Space Scaffold Map */}
+      {/* v1.24.0+: Multi-Target Clinical Mechanism Pharmacology & GCK Kinetics Lab */}
+      {currentRun.evaluations.length > 0 &&
+        (currentRun.target.symbol.toUpperCase().includes('GCK') ||
+          currentRun.evaluations.some(
+            (ev) => ev.mechanismProfile && ev.mechanismProfile.mechanismAxisKey !== 'GENERAL_MOA_FITNESS'
+          )) && (
+          <TargetMechanismKineticsCard
+            sectionId="sec-workspace-target-mechanism"
+            evaluations={currentRun.evaluations}
+            activeEvaluation={currentRun.evaluations[0]}
+            target={currentRun.target}
+            onAddCandidate={(name, smiles) => {
+              onAddCandidate(name, smiles);
+            }}
+          />
+        )}
+
+      {/* Mechanism-Guided 1-Click Molecular Lead Optimizer */}
+      {currentRun.evaluations.length > 0 && (
+        <MoaLeadOptimizerCard
+          evaluations={currentRun.evaluations}
+          target={currentRun.target}
+          onAddCandidate={(name, smiles) => {
+            onAddCandidate(name, smiles);
+          }}
+        />
+      )}
+
+      {/* Live External Biomedical Databases (AlphaFold DB & PubMed) */}
+      <LiveBioDatabasesCard target={selectedTarget} />
+
+      {/* v1.17.0+: Batch Virtual HTS Funnel & 2D Chemical Space Scaffold Map (Bi-directionally Linked) */}
       <VhtsFunnelCard
         target={selectedTarget}
+        allTargets={allDropdownTargets}
+        onChangeTarget={onChangeTarget}
+        vhtsSession={vhtsSession}
+        onRunVhtsScreening={onRunVhtsScreening}
+        onRestoreDefaultCandidates={onRestoreDefaultCandidates}
         onAddCandidate={onAddCandidate}
         onPinMolecule={onPinMolecule}
         pinnedSmilesSet={pinnedSmilesSet}

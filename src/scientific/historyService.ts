@@ -12,7 +12,15 @@ import {
   where,
   type Timestamp,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db, handleFirestoreError, OperationType, type User } from '../firebase';
+import {
+  normalizeUsernameKey,
+  sanitizeRunMetadataPatch,
+  sanitizeStorageSlug,
+  type PerUserDatabaseStats,
+  type RunMetadataPatch,
+  type ServerWorkspaceRunRecord,
+} from './persistenceUtils';
 import { runMolecularDocking } from './docking';
 import type { Locale } from '../i18n/types';
 import type { WetLabMeasurement } from './dmtaEngine';
@@ -47,7 +55,9 @@ export interface SavedResearchRun {
   id: string;
   researchId: string;
   ownerId: string;
-  source: 'cloud' | 'local';
+  ownerEmail?: string | null;
+  ownerDisplayName?: string | null;
+  source: 'cloud' | 'server' | 'local';
   targetId: string;
   targetSymbol: string;
   targetName: string;
@@ -65,6 +75,14 @@ export interface SavedResearchRun {
   hasAiReport: boolean;
   aiReport?: GeminiResearchReport | null;
   status: 'active' | 'archived';
+  projectFolder?: string;
+  tags?: string[];
+  reviewNote?: string;
+  isStarred?: boolean;
+  governanceDecision?: 'PENDING' | 'GO' | 'HOLD' | 'KILL';
+  decisionRationale?: string;
+  decisionBy?: string;
+  decisionUpdatedAtIso?: string;
   createdAtIso: string;
   updatedAtIso: string;
 }
@@ -133,22 +151,23 @@ export function buildSavedRunFromActive(
   researchGoal: string,
   locale: Locale,
   ownerId: string,
-  source: 'cloud' | 'local',
-  docId?: string
+  source: 'cloud' | 'server' | 'local',
+  docId?: string,
+  ownerMeta?: { ownerEmail?: string | null; ownerDisplayName?: string | null }
 ): SavedResearchRun {
-  const trimmedCandidates = run.evaluations.slice(0, 20).map((e, idx) => ({
+  const trimmedCandidates = run.evaluations.slice(0, 500).map((e, idx) => ({
     id: sanitizeId(e.moleculeId, `MOL-${idx + 1}`),
     name: (e.name.trim() || `Candidate ${idx + 1}`).slice(0, 80),
     smiles: (e.smiles.trim() || 'C').slice(0, 500),
   }));
 
-  const summaries: SavedEvaluationSummary[] = run.evaluations.slice(0, 20).map((e, idx) => {
+  const summaries: SavedEvaluationSummary[] = run.evaluations.slice(0, 500).map((e, idx) => {
     const dock = runMolecularDocking(e, run.target);
     return {
       moleculeId: sanitizeId(e.moleculeId, `MOL-${idx + 1}`),
       name: (e.name.trim() || `Candidate ${idx + 1}`).slice(0, 80),
       smiles: (e.smiles.trim() || 'C').slice(0, 500),
-      rank: Math.max(1, Math.min(20, Math.round(e.rank || idx + 1))),
+      rank: Math.max(1, Math.min(500, Math.round(e.rank || idx + 1))),
       formula: (e.descriptors.formula.trim() || 'C').slice(0, 40),
       mw: Math.max(1, Math.min(5000, e.descriptors.molecularWeight)),
       logP: Math.max(-20, Math.min(20, e.descriptors.logP)),
@@ -189,6 +208,8 @@ export function buildSavedRunFromActive(
     id: safeDocId,
     researchId: sanitizeId(run.researchId, 'RES-2026-0001'),
     ownerId,
+    ownerEmail: ownerMeta?.ownerEmail ?? null,
+    ownerDisplayName: ownerMeta?.ownerDisplayName ?? null,
     source,
     targetId: sanitizeId(run.target.targetId, 'TARGET-EGFR'),
     targetSymbol: run.target.symbol.slice(0, 40),
@@ -268,9 +289,16 @@ function sanitizeAiReportForFirestore(report: GeminiResearchReport) {
   return base;
 }
 
-export function loadLocalSavedRuns(): SavedResearchRun[] {
+function getLocalRunsKey(storageSuffix?: string): string {
+  if (!storageSuffix || storageSuffix === 'anonymous') {
+    return LOCAL_RUNS_STORAGE_KEY;
+  }
+  return `drugdiscovery_saved_runs_v2_${sanitizeStorageSlug(storageSuffix)}`;
+}
+
+export function loadLocalSavedRuns(storageSuffix?: string): SavedResearchRun[] {
   try {
-    const raw = window.localStorage.getItem(LOCAL_RUNS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getLocalRunsKey(storageSuffix));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as SavedResearchRun[]) : [];
@@ -279,25 +307,98 @@ export function loadLocalSavedRuns(): SavedResearchRun[] {
   }
 }
 
-export function saveLocalRun(record: SavedResearchRun): SavedResearchRun[] {
-  const existing = loadLocalSavedRuns().filter((r) => r.id !== record.id);
+export function saveLocalRun(
+  record: SavedResearchRun,
+  storageSuffix?: string
+): SavedResearchRun[] {
+  const existing = loadLocalSavedRuns(storageSuffix).filter((r) => r.id !== record.id);
   const next = [record, ...existing].slice(0, 30);
   try {
-    window.localStorage.setItem(LOCAL_RUNS_STORAGE_KEY, JSON.stringify(next));
+    window.localStorage.setItem(getLocalRunsKey(storageSuffix), JSON.stringify(next));
   } catch {
     // ignore quota error
   }
   return next;
 }
 
-export function deleteLocalRun(id: string): SavedResearchRun[] {
-  const next = loadLocalSavedRuns().filter((r) => r.id !== id);
+export function deleteLocalRun(id: string, storageSuffix?: string): SavedResearchRun[] {
+  const next = loadLocalSavedRuns(storageSuffix).filter((r) => r.id !== id);
   try {
-    window.localStorage.setItem(LOCAL_RUNS_STORAGE_KEY, JSON.stringify(next));
+    window.localStorage.setItem(getLocalRunsKey(storageSuffix), JSON.stringify(next));
   } catch {
     // ignore
   }
   return next;
+}
+
+export function updateLocalRunMetadata(
+  id: string,
+  patch: RunMetadataPatch,
+  storageSuffix?: string
+): SavedResearchRun[] {
+  const clean = sanitizeRunMetadataPatch(patch);
+  const nowIso = new Date().toISOString();
+  const next = loadLocalSavedRuns(storageSuffix).map((r) =>
+    r.id === id ? { ...r, ...clean, updatedAtIso: nowIso } : r
+  );
+  try {
+    window.localStorage.setItem(getLocalRunsKey(storageSuffix), JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+function mapCloudRunDoc(
+  docId: string,
+  data: Record<string, unknown>,
+  fallbackOwnerId: string
+): SavedResearchRun {
+  const createdTs = data.createdAt as Timestamp | undefined;
+  const updatedTs = data.updatedAt as Timestamp | undefined;
+  return {
+    id: docId,
+    researchId: String(data.researchId ?? docId),
+    ownerId: String(data.ownerId ?? fallbackOwnerId),
+    ownerEmail: typeof data.ownerEmail === 'string' ? data.ownerEmail : null,
+    ownerDisplayName: typeof data.ownerDisplayName === 'string' ? data.ownerDisplayName : null,
+    source: 'cloud',
+    targetId: String(data.targetId ?? 'TARGET-EGFR'),
+    targetSymbol: String(data.targetSymbol ?? 'EGFR'),
+    targetName: String(data.targetName ?? ''),
+    researchGoal: String(data.researchGoal ?? ''),
+    locale: (data.locale === 'ja' || data.locale === 'en' ? data.locale : 'zh') as Locale,
+    candidateCount: Number(data.candidateCount ?? 0),
+    topCandidateName: String(data.topCandidateName ?? ''),
+    topCandidateScore: Number(data.topCandidateScore ?? 0),
+    meanLogS: Number(data.meanLogS ?? 0),
+    meanToxRisk: Number(data.meanToxRisk ?? 0),
+    bestDockingKcal: Number(data.bestDockingKcal ?? -6.0),
+    candidates: (data.candidates as CandidateInputItem[]) ?? [],
+    evaluationSummaries: (data.evaluationSummaries as SavedEvaluationSummary[]) ?? [],
+    retrievedDocIds: (data.retrievedDocIds as string[]) ?? [],
+    hasAiReport: Boolean(data.hasAiReport),
+    aiReport: (data.aiReport as GeminiResearchReport | undefined) ?? null,
+    status: data.status === 'archived' ? 'archived' : 'active',
+    projectFolder: typeof data.projectFolder === 'string' ? data.projectFolder : undefined,
+    tags: Array.isArray(data.tags) ? data.tags.map((t) => String(t)).slice(0, 8) : undefined,
+    reviewNote: typeof data.reviewNote === 'string' ? data.reviewNote : undefined,
+    isStarred: typeof data.isStarred === 'boolean' ? data.isStarred : undefined,
+    governanceDecision:
+      data.governanceDecision === 'GO' ||
+      data.governanceDecision === 'HOLD' ||
+      data.governanceDecision === 'KILL' ||
+      data.governanceDecision === 'PENDING'
+        ? data.governanceDecision
+        : undefined,
+    decisionRationale:
+      typeof data.decisionRationale === 'string' ? data.decisionRationale : undefined,
+    decisionBy: typeof data.decisionBy === 'string' ? data.decisionBy : undefined,
+    decisionUpdatedAtIso:
+      typeof data.decisionUpdatedAtIso === 'string' ? data.decisionUpdatedAtIso : undefined,
+    createdAtIso: createdTs?.toDate ? createdTs.toDate().toISOString() : new Date().toISOString(),
+    updatedAtIso: updatedTs?.toDate ? updatedTs.toDate().toISOString() : new Date().toISOString(),
+  };
 }
 
 export async function listCloudResearchRuns(uid: string): Promise<SavedResearchRun[]> {
@@ -307,39 +408,30 @@ export async function listCloudResearchRuns(uid: string): Promise<SavedResearchR
       collection(db, path),
       where('ownerId', '==', uid),
       orderBy('createdAt', 'desc'),
-      limit(30)
+      limit(50)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data() as Record<string, unknown>;
-      const createdTs = data.createdAt as Timestamp | undefined;
-      const updatedTs = data.updatedAt as Timestamp | undefined;
-      return {
-        id: d.id,
-        researchId: String(data.researchId ?? d.id),
-        ownerId: String(data.ownerId ?? uid),
-        source: 'cloud',
-        targetId: String(data.targetId ?? 'TARGET-EGFR'),
-        targetSymbol: String(data.targetSymbol ?? 'EGFR'),
-        targetName: String(data.targetName ?? ''),
-        researchGoal: String(data.researchGoal ?? ''),
-        locale: (data.locale === 'ja' || data.locale === 'en' ? data.locale : 'zh') as Locale,
-        candidateCount: Number(data.candidateCount ?? 0),
-        topCandidateName: String(data.topCandidateName ?? ''),
-        topCandidateScore: Number(data.topCandidateScore ?? 0),
-        meanLogS: Number(data.meanLogS ?? 0),
-        meanToxRisk: Number(data.meanToxRisk ?? 0),
-        bestDockingKcal: Number(data.bestDockingKcal ?? -6.0),
-        candidates: (data.candidates as CandidateInputItem[]) ?? [],
-        evaluationSummaries: (data.evaluationSummaries as SavedEvaluationSummary[]) ?? [],
-        retrievedDocIds: (data.retrievedDocIds as string[]) ?? [],
-        hasAiReport: Boolean(data.hasAiReport),
-        aiReport: (data.aiReport as GeminiResearchReport | undefined) ?? null,
-        status: data.status === 'archived' ? 'archived' : 'active',
-        createdAtIso: createdTs?.toDate ? createdTs.toDate().toISOString() : new Date().toISOString(),
-        updatedAtIso: updatedTs?.toDate ? updatedTs.toDate().toISOString() : new Date().toISOString(),
-      };
-    });
+    return snap.docs.map((d) => mapCloudRunDoc(d.id, d.data() as Record<string, unknown>, uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function listAllCloudResearchRunsForAdmin(
+  user: User
+): Promise<SavedResearchRun[]> {
+  if (!user.emailVerified) return [];
+  const path = 'researchRuns';
+  try {
+    const q = query(
+      collection(db, path),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) =>
+      mapCloudRunDoc(d.id, d.data() as Record<string, unknown>, String(d.data().ownerId ?? ''))
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -355,7 +447,7 @@ export async function saveCloudResearchRun(
   const runId = sanitizeId(record.id, `RUN-${Date.now().toString(36)}`);
   const path = `researchRuns/${runId}`;
 
-  const safeCandidates = record.candidates.slice(0, 20).map((c, idx) => ({
+  const safeCandidates = record.candidates.slice(0, 500).map((c, idx) => ({
     id: sanitizeId(c.id, `MOL-${idx + 1}`),
     name: (String(c.name ?? '').trim() || `Candidate ${idx + 1}`).slice(0, 80),
     smiles: (String(c.smiles ?? '').trim() || 'C').slice(0, 500),
@@ -365,7 +457,7 @@ export async function saveCloudResearchRun(
     moleculeId: sanitizeId(s.moleculeId, safeCandidates[idx]?.id ?? `MOL-${idx + 1}`),
     name: (String(s.name ?? '').trim() || `Candidate ${idx + 1}`).slice(0, 80),
     smiles: (String(s.smiles ?? '').trim() || 'C').slice(0, 500),
-    rank: Math.max(1, Math.min(20, Math.round(Number(s.rank) || idx + 1))),
+    rank: Math.max(1, Math.min(500, Math.round(Number(s.rank) || idx + 1))),
     formula: (String(s.formula ?? '').trim() || 'C').slice(0, 40),
     mw: Math.max(1, Math.min(5000, Number(s.mw) || 100)),
     logP: Math.max(-20, Math.min(20, Number(s.logP) || 0)),
@@ -386,6 +478,13 @@ export async function saveCloudResearchRun(
   if (count === 0) {
     throw new Error('Cannot save a research run without evaluated candidates.');
   }
+
+  const ownerEmail = auth.currentUser?.email?.trim().slice(0, 160) ?? '';
+  const ownerDisplayName = (
+    record.ownerDisplayName?.trim() ||
+    auth.currentUser?.displayName?.trim() ||
+    (ownerEmail ? ownerEmail.split('@')[0] : '')
+  ).slice(0, 120);
 
   const payload: Record<string, unknown> = {
     researchId: sanitizeId(record.researchId, 'RES-2026-0001'),
@@ -413,8 +512,30 @@ export async function saveCloudResearchRun(
     updatedAt: serverTimestamp(),
   };
 
+  if (ownerEmail && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(ownerEmail)) {
+    payload.ownerEmail = ownerEmail;
+  }
+  if (ownerDisplayName) {
+    payload.ownerDisplayName = ownerDisplayName;
+  }
+
   if (record.aiReport) {
     payload.aiReport = sanitizeAiReportForFirestore(record.aiReport);
+  }
+  const cleanMeta = sanitizeRunMetadataPatch(record);
+  if (cleanMeta.projectFolder !== undefined) payload.projectFolder = cleanMeta.projectFolder;
+  if (cleanMeta.tags !== undefined) payload.tags = cleanMeta.tags;
+  if (cleanMeta.reviewNote !== undefined) payload.reviewNote = cleanMeta.reviewNote;
+  if (cleanMeta.isStarred !== undefined) payload.isStarred = cleanMeta.isStarred;
+  if (cleanMeta.governanceDecision !== undefined) {
+    payload.governanceDecision = cleanMeta.governanceDecision;
+  }
+  if (cleanMeta.decisionRationale !== undefined) {
+    payload.decisionRationale = cleanMeta.decisionRationale;
+  }
+  if (cleanMeta.decisionBy !== undefined) payload.decisionBy = cleanMeta.decisionBy;
+  if (cleanMeta.decisionUpdatedAtIso !== undefined) {
+    payload.decisionUpdatedAtIso = cleanMeta.decisionUpdatedAtIso;
   }
 
   try {
@@ -423,10 +544,209 @@ export async function saveCloudResearchRun(
       ...record,
       id: runId,
       ownerId: uid,
+      ownerEmail: ownerEmail || null,
+      ownerDisplayName: ownerDisplayName || null,
       source: 'cloud',
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+async function buildOptionalAuthHeaders(user: User | null): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (user) {
+    try {
+      const token = await user.getIdToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+    } catch {
+      // fallback without bearer header
+    }
+  }
+  return headers;
+}
+
+export async function saveServerWorkspaceRun(
+  record: SavedResearchRun,
+  user: User | null,
+  guestUsername: string,
+  persistenceSignature?: string
+): Promise<SavedResearchRun | null> {
+  const normalizedGuest = normalizeUsernameKey(guestUsername);
+  if (!user && !normalizedGuest) {
+    return null;
+  }
+  try {
+    const headers = await buildOptionalAuthHeaders(user);
+    const resp = await fetch('/api/workspace/runs', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        username: user ? undefined : guestUsername,
+        run: {
+          ...record,
+          persistenceSignature,
+        },
+      }),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { run?: ServerWorkspaceRunRecord };
+    return data.run ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function listServerWorkspaceRuns(
+  user: User | null,
+  guestUsername: string
+): Promise<SavedResearchRun[]> {
+  const normalizedGuest = normalizeUsernameKey(guestUsername);
+  if (!user && !normalizedGuest) {
+    return [];
+  }
+  try {
+    const headers = await buildOptionalAuthHeaders(user);
+    const url = user
+      ? '/api/workspace/runs?limit=50'
+      : `/api/workspace/runs?username=${encodeURIComponent(guestUsername)}&limit=50`;
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers,
+    });
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as { runs?: ServerWorkspaceRunRecord[] };
+    return Array.isArray(data.runs) ? data.runs : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteServerWorkspaceRun(
+  runId: string,
+  user: User | null,
+  guestUsername: string
+): Promise<boolean> {
+  const safeRunId = sanitizeId(runId, 'RUN');
+  try {
+    const headers = await buildOptionalAuthHeaders(user);
+    const qs =
+      !user && normalizeUsernameKey(guestUsername)
+        ? `?username=${encodeURIComponent(guestUsername)}`
+        : '';
+    const resp = await fetch(`/api/workspace/runs/${encodeURIComponent(safeRunId)}${qs}`, {
+      method: 'DELETE',
+      headers,
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function updateServerWorkspaceRunMetadata(
+  runId: string,
+  patch: RunMetadataPatch,
+  user: User | null,
+  guestUsername: string
+): Promise<SavedResearchRun | null> {
+  const safeRunId = sanitizeId(runId, 'RUN');
+  try {
+    const headers = await buildOptionalAuthHeaders(user);
+    const resp = await fetch(`/api/workspace/runs/${encodeURIComponent(safeRunId)}/metadata`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({
+        username: user ? undefined : guestUsername,
+        ...sanitizeRunMetadataPatch(patch),
+      }),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { run?: ServerWorkspaceRunRecord };
+    return data.run ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export interface AdminServerDatabaseSnapshot {
+  accessLogs: import('./accessLogUtils').AccessLogEntry[];
+  workspaceRuns: ServerWorkspaceRunRecord[];
+  perUserStats?: PerUserDatabaseStats[];
+  stats: {
+    totalAccessLogs: number;
+    totalWorkspaceRuns: number;
+    uniqueUsernames: number;
+    authenticatedRuns: number;
+    guestRuns: number;
+    totalMolecules?: number;
+  };
+  serverTimeIso: string;
+}
+
+export async function fetchAdminServerDatabase(
+  user: User | null
+): Promise<AdminServerDatabaseSnapshot | null> {
+  if (!user?.emailVerified) return null;
+  try {
+    const headers = await buildOptionalAuthHeaders(user);
+    const resp = await fetch('/api/admin/database', {
+      method: 'GET',
+      headers,
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as AdminServerDatabaseSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export async function bulkDeleteAdminServerRuns(
+  runIds: string[],
+  user: User | null
+): Promise<{ deletedCount: number; deletedIds: string[] } | null> {
+  if (!user?.emailVerified || runIds.length === 0) return null;
+  try {
+    const headers = await buildOptionalAuthHeaders(user);
+    const resp = await fetch('/api/admin/runs/bulk-delete', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ runIds: runIds.slice(0, 100) }),
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as { deletedCount: number; deletedIds: string[] };
+  } catch {
+    return null;
+  }
+}
+
+export async function updateCloudRunMetadata(
+  runId: string,
+  patch: RunMetadataPatch
+): Promise<void> {
+  const safeRunId = sanitizeId(runId, 'RUN');
+  const path = `researchRuns/${safeRunId}`;
+  const clean = sanitizeRunMetadataPatch(patch);
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (clean.projectFolder !== undefined) payload.projectFolder = clean.projectFolder;
+  if (clean.tags !== undefined) payload.tags = clean.tags;
+  if (clean.reviewNote !== undefined) payload.reviewNote = clean.reviewNote;
+  if (clean.isStarred !== undefined) payload.isStarred = clean.isStarred;
+  if (clean.governanceDecision !== undefined) payload.governanceDecision = clean.governanceDecision;
+  if (clean.decisionRationale !== undefined) payload.decisionRationale = clean.decisionRationale;
+  if (clean.decisionBy !== undefined) payload.decisionBy = clean.decisionBy;
+  if (clean.decisionUpdatedAtIso !== undefined) {
+    payload.decisionUpdatedAtIso = clean.decisionUpdatedAtIso;
+  }
+  try {
+    await updateDoc(doc(db, 'researchRuns', safeRunId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

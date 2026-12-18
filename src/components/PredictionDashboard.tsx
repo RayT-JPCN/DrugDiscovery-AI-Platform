@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Layers, Pin, Presentation } from 'lucide-react';
+import { Download, FileCheck2, Layers, Pin, Presentation } from 'lucide-react';
 import { AdmetRadarChart, EsolSolubilityChart } from './ScientificCharts';
 import { ParetoFrontCard, TanimotoSarCard } from './AnalyticsVisualizations';
 import { SelectivityMatrixCard } from './SelectivityMatrixCard';
@@ -8,12 +8,10 @@ import { ActiveLearningCard } from './ActiveLearningCard';
 import { PkPdSimulatorCard } from './PkPdSimulatorCard';
 import { WetLabCalibrationCard } from './WetLabCalibrationCard';
 import { MpoOptimizerCard } from './MpoOptimizerCard';
-import { MmpActivityCliffCard } from './MmpActivityCliffCard';
 import { SafetyPharmacologyCard } from './SafetyPharmacologyCard';
 import { HumanDoseCard } from './HumanDoseCard';
 import { PkaLogDAllometryCard } from './PkaLogDAllometryCard';
 import { OffTargetSynthesisCard } from './OffTargetSynthesisCard';
-import { ModalityLabCard } from './ModalityLabCard';
 import { ComboAndBenchmarkCard } from './ComboAndBenchmarkCard';
 import { ResistanceAndParalogLabCard } from './ResistanceAndParalogLabCard';
 import { BcsFormulationCard } from './BcsFormulationCard';
@@ -26,7 +24,26 @@ import { OnTargetSafetyCard } from './OnTargetSafetyCard';
 import { ClinicalDdiLabCard } from './ClinicalDdiLabCard';
 import { SaltFormulationDegradationCard } from './SaltFormulationDegradationCard';
 import { Phase2TrialPosEnpvCard } from './Phase2TrialPosEnpvCard';
+import { PbpkTissueCnsCard } from './PbpkTissueCnsCard';
+import { IchM7NitrosamineCard } from './IchM7NitrosamineCard';
+import { ReactiveMetaboliteDiliCard } from './ReactiveMetaboliteDiliCard';
+import { FoodEffectSpecialPopCard } from './FoodEffectSpecialPopCard';
+import { IchS10S5SafetyCard } from './IchS10S5SafetyCard';
+import { CdxScreeningFunnelCard } from './CdxScreeningFunnelCard';
+import { ModalityDesignLabCard } from './ModalityDesignLabCard';
+import { SteadyStatePkCard } from './SteadyStatePkCard';
+import { GlobalRegulatoryCard } from './GlobalRegulatoryCard';
+import { SarActivityCliffCard } from './SarActivityCliffCard';
+import { ClinicalEfficacyWaterfallCard } from './ClinicalEfficacyWaterfallCard';
+import { CommercialAccessCard } from './CommercialAccessCard';
+import { ConformationImhbCard } from './ConformationImhbCard';
+import { TargetMechanismKineticsCard } from './TargetMechanismKineticsCard';
+import { MoaLeadOptimizerCard } from './MoaLeadOptimizerCard';
+import { PrintableDossierModal } from './PrintableDossierModal';
+import { RoleFocusBar } from './RoleFocusBar';
 import { SectionTocNavigator, type TocSectionItem } from './SectionTocNavigator';
+import { ROLE_FOCUS_STORAGE_KEY, type RoleFocusPreset } from '../scientific/v120Engine';
+import { matchesDashboardCardQuery } from '../scientific/v123Engine';
 import { ChemblBioactivityCard } from './ChemblBioactivityCard';
 import { TppComplianceCard } from './TppComplianceCard';
 import { Molecule2DViewer } from './Molecule2DViewer';
@@ -35,6 +52,10 @@ import { V111_COPY } from '../i18n/v111Translations';
 import { V112_COPY } from '../i18n/v112Translations';
 import { V116_COPY } from '../i18n/v116Translations';
 import { V118_COPY } from '../i18n/v118Translations';
+import { V121_COPY } from '../i18n/v121Translations';
+import { V122_COPY } from '../i18n/v122Translations';
+import { V123_COPY } from '../i18n/v123Translations';
+import { V124_COPY } from '../i18n/v124Translations';
 import { getLocalizedBenchmarks, localizeCandidateName } from '../i18n/localizedDatasets';
 import {
   translateApplicabilityDomain,
@@ -90,39 +111,143 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
   const v112Tabs = V112_COPY[locale].predTabs;
   const v116Focus = V116_COPY[locale].compareAndFocus;
   const v118Briefing = V118_COPY[locale].briefingDeck;
+  const v121Dossier = V121_COPY[locale].dossierAndPortfolio;
+  const [dossierOpen, setDossierOpen] = useState<boolean>(false);
   const [selectedMolId, setSelectedMolId] = useState<string>(
     currentRun.evaluations[0]?.moleculeId ?? ''
   );
   const [sortBy, setSortBy] = useState<SortKey>('rank');
   const [sectionGroup, setSectionGroup] = useState<PredictionSectionGroup>('all');
   const [stagePreset, setStagePreset] = useState<DiscoveryStagePreset>('all');
+  const [roleFocus, setRoleFocus] = useState<RoleFocusPreset>(() => {
+    try {
+      const saved = window.localStorage.getItem(ROLE_FOCUS_STORAGE_KEY) as RoleFocusPreset | null;
+      if (saved && ['all', 'medchem', 'dmpk', 'cmc', 'clinical'].includes(saved)) return saved;
+    } catch {
+      // ignore storage access errors
+    }
+    return 'all';
+  });
 
-  const showCore =
+  const handleRoleFocusChange = (next: RoleFocusPreset) => {
+    setRoleFocus(next);
+    setStagePreset('all');
+    setSectionGroup('all');
+    try {
+      window.localStorage.setItem(ROLE_FOCUS_STORAGE_KEY, next);
+    } catch {
+      // ignore storage access errors
+    }
+  };
+
+  const baseCore =
     stagePreset === 'all'
       ? sectionGroup === 'all' || sectionGroup === 'core'
       : stagePreset === 'hit' || stagePreset === 'lead';
-  const showClinical =
+  const baseClinical =
     stagePreset === 'all'
       ? sectionGroup === 'all' || sectionGroup === 'clinical'
       : stagePreset === 'pcc';
-  const showSafety =
+  const baseSafety =
     stagePreset === 'all'
       ? sectionGroup === 'all' || sectionGroup === 'core' || sectionGroup === 'clinical'
       : stagePreset === 'lead' || stagePreset === 'pcc';
-  const showSar =
+  const baseSar =
     stagePreset === 'all'
       ? sectionGroup === 'all' || sectionGroup === 'sar'
       : stagePreset === 'lead';
-  const showWetLab =
+  const baseWetLab =
     stagePreset === 'all'
       ? sectionGroup === 'all' || sectionGroup === 'wetlab'
       : stagePreset === 'pcc';
-  const showOffTargetModality =
+  const baseOffTargetModality =
     stagePreset === 'all'
       ? sectionGroup === 'all' || sectionGroup === 'core'
       : stagePreset === 'hit';
 
+  // Discipline-scoped visibility gates (when roleFocus !== 'all', focus strictly on that role)
+  const showCore = roleFocus === 'all' ? baseCore : roleFocus === 'medchem';
+  const showSar = roleFocus === 'all' ? baseSar : roleFocus === 'medchem';
+  const showOffTargetModality = roleFocus === 'all' ? baseOffTargetModality : roleFocus === 'medchem';
+  const showDmpk = roleFocus === 'all' ? baseClinical : roleFocus === 'dmpk';
+  const showSafety = roleFocus === 'all' ? baseSafety : roleFocus === 'dmpk';
+  const showCmc = roleFocus === 'all' ? baseClinical : roleFocus === 'cmc';
+  const showClinicalTranslational = roleFocus === 'all' ? baseClinical : roleFocus === 'clinical';
+  const showWetLab = roleFocus === 'all' ? baseWetLab : roleFocus === 'clinical';
+
   const [activeTocId, setActiveTocId] = useState<string | null>(null);
+  const [cardSearchQuery, setCardSearchQuery] = useState<string>('');
+
+  const matchCard = (gate: boolean, keywords: string): boolean =>
+    gate && matchesDashboardCardQuery(cardSearchQuery, keywords);
+
+  const visCore = matchCard(showCore, 'esol tox21 admet mpo radar descriptors solubility core 核心 溶解度 毒性 类药性');
+  const visTargetMoa = matchCard(showCore || showClinicalTranslational, 'gck glucose dependence hill s0.5 hypoglycemia moa mechanism durability dorzagliatin piragliatin mk-0941 葡萄糖依赖 低血糖 变构 动力学 机制');
+  const visConformation = matchCard(showCore, 'conformation strain imhb intramolecular hydrogen bond etpsa chameleonicity permeability 构象 张力 分子内氢键 变色龙 渗透性 配座');
+  const visSar = matchCard(showSar, 'sar pareto tanimoto selectivity 构效 帕累托 选择性');
+  const visSarCliff = matchCard(showSar, 'sar activity cliff sali tanimoto mmp 活性悬崖 构效悬崖');
+  const visOffTarget = matchCard(showOffTargetModality, 'off-target safetyscreen retrosynthesis synthesis 脱靶 逆合成');
+  const visModality = matchCard(showOffTargetModality, 'protac bro5 adc dar crbn vhl abbvie mps modality 新分子形态 降解剂 载荷');
+  const visPkPd = matchCard(showDmpk, 'pk pd oral plasma occupancy dose allometry pka logd herg 药代 剂量 异速');
+  const visSteadyPk = matchCard(showDmpk, 'steady state pk qd bid qw loading dose missed ic90 稳态 多剂量 漏服 负荷剂量');
+  const visPbpk = matchCard(showDmpk, 'pbpk tissue kp kpuu brain cns mpo 组织分布 透脑');
+  const visSafety = matchCard(showSafety, 'herg safety pharmacology cyp pgp cardiac 心脏安全 药理');
+  const visIchS10 = matchCard(showSafety, 'ich s10 s5 phototoxicity reproductive efd 光毒 生殖');
+  const visResistance = matchCard(showDmpk, 'resistance mutation paralog 耐药 突变 亚型');
+  const visCovalent = matchCard(showDmpk, 'covalent warhead kinact ki gsh 共价 弹头');
+  const visOnTarget = matchCard(showDmpk, 'on-target organ gtex genetic safety 靶点内源毒性');
+  const visDdi = matchCard(showDmpk, 'ddi cyp3a4 cyp2d6 transporter p-gp oatp 药物相互作用 转运体');
+  const visDili = matchCard(showDmpk, 'reactive metabolite dili bsep gsh hepatotoxicity 反应代谢物 肝毒');
+  const visBcs = matchCard(showCmc, 'bcs formulation oral bioavailability 制剂 生物药剂');
+  const visProcess = matchCard(showCmc, 'process chemistry pmi cro rfq gmp 工艺 放大 报价');
+  const visStereo = matchCard(showCmc, 'stereochemistry chiral enantiomer atropisomer 手性 立体化学');
+  const visSaltCmc = matchCard(showCmc, 'salt cocrystal fassif degradation ich q1a 盐型 溶出 降解');
+  const visIchM7 = matchCard(showCmc, 'ich m7 nitrosamine ndsri cpca mutagenic 亚硝胺 基因毒');
+  const visPopPk = matchCard(showClinicalTranslational, 'phase 1 boin 3+3 poppk mabel rp2d 一期 剂量爬坡');
+  const visIndGlp = matchCard(showClinicalTranslational, 'ind glp tox noael hed gantt 毒理 甘特图');
+  const visFoodPop = matchCard(showClinicalTranslational, 'food effect fed fasted renal hepatic child pugh 食物效应 肝肾调量');
+  const visCdx = matchCard(showClinicalTranslational, 'cdx companion diagnostic ngs ctdna screening funnel 伴随诊断 筛查漏斗');
+  const visEfficacy = matchCard(showClinicalTranslational, 'efficacy waterfall kaplan meier km pfs orr dcr recist hba1c viral cohort 疗效 瀑布图 生存曲线 临床转化 队列');
+  const visGlobalReg = matchCard(showClinicalTranslational, 'fda fast track btd orphan nmpa ema prime patent cliff competitor 监管 加速审评 竞争格局 专利悬崖');
+  const visCommercial = matchCard(showClinicalTranslational, 'commercial pricing market access nrdl us eu5 peak sales loe revenue 商业 定价 医保 峰值销售 营收');
+  const visPhase2 = matchCard(showClinicalTranslational, 'phase 2 poc sample size power pos enpv 二期 样本量 净现值');
+  const visWetLab = matchCard(showWetLab, 'wetlab calibration chembl tpp combo benchmark 湿实验 校准 联合');
+  const visActiveLearn = matchCard(showSar || showWetLab, 'active learning bayesian acquisition 主动学习 贝叶斯');
+
+  const matchingCardCount = [
+    visCore,
+    visTargetMoa,
+    visConformation,
+    visSar,
+    visSarCliff,
+    visOffTarget,
+    visModality,
+    visPkPd,
+    visSteadyPk,
+    visPbpk,
+    visSafety,
+    visIchS10,
+    visResistance,
+    visCovalent,
+    visOnTarget,
+    visDdi,
+    visDili,
+    visBcs,
+    visProcess,
+    visStereo,
+    visSaltCmc,
+    visIchM7,
+    visPopPk,
+    visIndGlp,
+    visFoodPop,
+    visCdx,
+    visEfficacy,
+    visGlobalReg,
+    visCommercial,
+    visPhase2,
+    visWetLab,
+    visActiveLearn,
+  ].filter(Boolean).length;
 
   const jumpToSection = (sectionId: string) => {
     setActiveTocId(sectionId);
@@ -134,67 +259,166 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
 
   const tocItems = useMemo<TocSectionItem[]>(() => {
     const raw: Array<TocSectionItem & { visible: boolean }> = [
-      { id: 'sec-core-ml', label: v116Focus.tocCore, group: 'core', keywords: 'esol tox21 admet mpo', visible: showCore },
-      { id: 'sec-sar-mmp', label: v116Focus.tocSar, group: 'core', keywords: 'sar mmp cliff pareto tanimoto', visible: showSar },
+      { id: 'sec-core-ml', label: v116Focus.tocCore, group: 'core', keywords: 'esol tox21 admet mpo', visible: visCore },
+      { id: 'sec-target-mechanism', label: V124_COPY[locale].toc.mechanismKinetics, group: 'core', keywords: 'gck glucose dependence hill s0.5 hypoglycemia moa', visible: visTargetMoa },
+      { id: 'sec-conformation-imhb', label: V123_COPY[locale].toc.conformation, group: 'core', keywords: 'conformation strain imhb etpsa chameleonicity', visible: visConformation },
+      { id: 'sec-sar-mmp', label: v116Focus.tocSar, group: 'core', keywords: 'sar pareto tanimoto', visible: visSar },
+      { id: 'sec-sar-cliff', label: V122_COPY[locale].toc.sarCliff, group: 'core', keywords: 'sar activity cliff sali tanimoto', visible: visSarCliff },
+      { id: 'sec-modality-design', label: V122_COPY[locale].toc.modality, group: 'core', keywords: 'protac bro5 adc dar crbn vhl abbvie mps', visible: visModality },
       { id: 'sec-batch-table', label: v116Focus.tocBatch, group: 'core', keywords: 'matrix rank table', visible: true },
-      { id: 'sec-pk-clinical', label: v116Focus.tocPkClinical, group: 'dmpk', keywords: 'pk pd fih dose allometry herg', visible: showClinical },
+      { id: 'sec-pk-clinical', label: v116Focus.tocPkClinical, group: 'dmpk', keywords: 'pk pd fih dose allometry herg', visible: visPkPd },
+      { id: 'sec-steady-pk', label: V122_COPY[locale].toc.steadyPk, group: 'dmpk', keywords: 'steady state pk qd bid qw loading dose missed ic90', visible: visSteadyPk },
+      {
+        id: 'sec-pbpk-tissue',
+        label: locale === 'en' ? 'PBPK Tissue & CNS-MPO' : locale === 'ja' ? 'PBPK組織分布・CNS-MPO' : 'PBPK 组织分布与透脑',
+        group: 'dmpk',
+        keywords: 'pbpk tissue kp kpuu brain cns mpo vss tumor phospholipidosis',
+        visible: visPbpk,
+      },
       {
         id: 'sec-ddi-lab',
         label: locale === 'en' ? 'Clinical DDI & Transporters' : locale === 'ja' ? '臨床DDI・トランスポーター' : '临床 DDI 与转运体',
         group: 'dmpk',
         keywords: 'ddi cyp3a4 cyp2d6 p-gp bcrp oatp ppi midazolam warfarin',
-        visible: showClinical,
+        visible: visDdi,
       },
-      { id: 'sec-resistance', label: v116Focus.tocResistance, group: 'dmpk', keywords: 'mutation resistance paralog selectivity', visible: showClinical },
+      {
+        id: 'sec-reactive-dili',
+        label: locale === 'en' ? 'Reactive Metabolite & iDILI' : locale === 'ja' ? '反応性代謝物・iDILI' : '反应代谢物与肝毒 DILI',
+        group: 'dmpk',
+        keywords: 'gsh kcn reactive metabolite dili bsep rule of two hepatotoxicity',
+        visible: visDili,
+      },
+      { id: 'sec-resistance', label: v116Focus.tocResistance, group: 'dmpk', keywords: 'mutation resistance paralog selectivity', visible: visResistance },
       {
         id: 'sec-covalent-lab',
         label: locale === 'en' ? 'Covalent Kinetics' : locale === 'ja' ? '共有結合弾頭' : '共价弹头动力学',
         group: 'dmpk',
         keywords: 'covalent warhead kinact ki gsh',
-        visible: showClinical,
+        visible: visCovalent,
       },
       {
         id: 'sec-ontarget-safety',
         label: locale === 'en' ? 'On-Target Safety' : locale === 'ja' ? 'オンターゲット毒性' : '靶点内源毒性',
         group: 'dmpk',
         keywords: 'organ gtex pli gwas safety genetic',
-        visible: showClinical,
+        visible: visOnTarget,
       },
-      { id: 'sec-bcs', label: v116Focus.tocBcs, group: 'cmc', keywords: 'bcs formulation oral bioavailability', visible: showClinical },
+      { id: 'sec-bcs', label: v116Focus.tocBcs, group: 'cmc', keywords: 'bcs formulation oral bioavailability', visible: visBcs },
       {
         id: 'sec-salt-cmc',
         label: locale === 'en' ? 'Salt, FaSSIF & Degradation' : locale === 'ja' ? '塩型・溶出・強制分解' : '盐型溶出与强制降解',
         group: 'cmc',
         keywords: 'salt cocrystal fassif fessif food ich q1a stability degradation',
-        visible: showClinical,
+        visible: visSaltCmc,
       },
-      { id: 'sec-process-rfq', label: v116Focus.tocProcessRfq, group: 'cmc', keywords: 'process pmi cro rfq gmp', visible: showClinical },
+      {
+        id: 'sec-ich-m7',
+        label: locale === 'en' ? 'ICH M7 & Nitrosamine' : locale === 'ja' ? 'ICH M7・ニトロソアミン' : 'ICH M7 与亚硝胺',
+        group: 'cmc',
+        keywords: 'ich m7 nitrosamine ndsri cpca ppm purge mutagenic',
+        visible: visIchM7,
+      },
+      { id: 'sec-process-rfq', label: v116Focus.tocProcessRfq, group: 'cmc', keywords: 'process pmi cro rfq gmp', visible: visProcess },
       {
         id: 'sec-stereo-lab',
         label: locale === 'en' ? 'Stereochemistry' : locale === 'ja' ? '立体化学・キラル' : '手性立体化学',
         group: 'cmc',
         keywords: 'chiral enantiomer racemization atropisomer',
-        visible: showClinical,
+        visible: visStereo,
       },
-      { id: 'sec-poppk-phase1', label: v116Focus.tocPopPk, group: 'clinical', keywords: 'phase 1 boin 3+3 poppk mabel rp2d', visible: showClinical },
+      {
+        id: 'sec-ich-s10-s5',
+        label: locale === 'en' ? 'ICH S10 / S5 Safety' : locale === 'ja' ? 'ICH S10 光毒・S5 生殖' : 'ICH S10 光毒与 S5 生殖',
+        group: 'dmpk',
+        keywords: 'ich s10 phototoxicity uv mec 3t3 nru s5 efd placental contraception',
+        visible: visIchS10,
+      },
+      { id: 'sec-poppk-phase1', label: v116Focus.tocPopPk, group: 'clinical', keywords: 'phase 1 boin 3+3 poppk mabel rp2d', visible: visPopPk },
+      {
+        id: 'sec-clinical-efficacy',
+        label: V123_COPY[locale].toc.efficacy,
+        group: 'clinical',
+        keywords: 'efficacy waterfall kaplan meier pfs orr dcr recist hba1c',
+        visible: visEfficacy,
+      },
+      {
+        id: 'sec-food-pop',
+        label: locale === 'en' ? 'Food & Renal/Hepatic' : locale === 'ja' ? '食事効果・肝腎障害' : '食物效应与肝肾调量',
+        group: 'clinical',
+        keywords: 'food effect fed fasted child pugh hepatic renal egfr label',
+        visible: visFoodPop,
+      },
+      {
+        id: 'sec-cdx-funnel',
+        label: locale === 'en' ? 'CDx Screening Funnel' : locale === 'ja' ? 'CDx 患者選抜' : 'CDx 伴随诊断漏斗',
+        group: 'clinical',
+        keywords: 'cdx companion diagnostic ngs ctdna screening funnel biomarker enrollment',
+        visible: visCdx,
+      },
+      {
+        id: 'sec-global-reg',
+        label: V122_COPY[locale].toc.regulatory,
+        group: 'clinical',
+        keywords: 'fda fast track btd orphan nmpa ema prime patent cliff competitor',
+        visible: visGlobalReg,
+      },
+      {
+        id: 'sec-commercial-access',
+        label: V123_COPY[locale].toc.commercial,
+        group: 'clinical',
+        keywords: 'commercial pricing nrdl market access peak sales loe revenue',
+        visible: visCommercial,
+      },
       {
         id: 'sec-phase2-enpv',
         label: locale === 'en' ? 'Phase II PoC & eNPV' : locale === 'ja' ? 'Phase II 症例数・eNPV' : 'Phase II 样本量与 eNPV',
         group: 'clinical',
         keywords: 'phase 2 poc sample size power biomarker cdx pos loa rnpv enpv',
-        visible: showClinical,
+        visible: visPhase2,
       },
       {
         id: 'sec-ind-glp',
         label: locale === 'en' ? 'IND GLP & Gantt' : locale === 'ja' ? 'GLP 毒性・日程' : 'IND 毒理与甘特图',
         group: 'clinical',
         keywords: 'ind glp noael hed gantt budget',
-        visible: showClinical,
+        visible: visIndGlp,
       },
-      { id: 'sec-wetlab', label: v116Focus.tocWetLab, group: 'clinical', keywords: 'wetlab tpp benchmark combo', visible: showWetLab },
+      { id: 'sec-wetlab', label: v116Focus.tocWetLab, group: 'clinical', keywords: 'wetlab tpp benchmark combo', visible: visWetLab },
     ];
     return raw.filter((item) => item.visible);
-  }, [locale, v116Focus, showCore, showClinical, showSar, showWetLab]);
+  }, [
+    locale,
+    v116Focus,
+    visCore,
+    visConformation,
+    visSar,
+    visSarCliff,
+    visModality,
+    visPkPd,
+    visSteadyPk,
+    visPbpk,
+    visDdi,
+    visDili,
+    visResistance,
+    visCovalent,
+    visOnTarget,
+    visBcs,
+    visSaltCmc,
+    visIchM7,
+    visProcess,
+    visStereo,
+    visIchS10,
+    visPopPk,
+    visEfficacy,
+    visFoodPop,
+    visCdx,
+    visGlobalReg,
+    visCommercial,
+    visPhase2,
+    visIndGlp,
+    visWetLab,
+  ]);
 
   const benchmarks = useMemo(() => getLocalizedBenchmarks(locale), [locale]);
 
@@ -205,6 +429,9 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       null
     );
   }, [currentRun.evaluations, selectedMolId]);
+
+  const [batchPageSize, setBatchPageSize] = useState<50 | 100 | 'all'>(50);
+  const [batchPage, setBatchPage] = useState(1);
 
   const sortedEvaluations = useMemo(() => {
     const copy = [...currentRun.evaluations];
@@ -217,6 +444,17 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
     });
     return copy;
   }, [currentRun.evaluations, sortBy]);
+
+  const batchTotalPages =
+    batchPageSize === 'all'
+      ? 1
+      : Math.max(1, Math.ceil(sortedEvaluations.length / batchPageSize));
+  const safeBatchPage = Math.min(batchPage, batchTotalPages);
+  const visibleBatchEvaluations = useMemo(() => {
+    if (batchPageSize === 'all') return sortedEvaluations;
+    const start = (safeBatchPage - 1) * batchPageSize;
+    return sortedEvaluations.slice(start, start + batchPageSize);
+  }, [sortedEvaluations, batchPageSize, safeBatchPage]);
 
   const handleExportCsv = () => {
     const localizedEvaluations = currentRun.evaluations.map((e) => ({
@@ -265,6 +503,15 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto shrink-0">
+          <button
+            type="button"
+            data-testid="open-printable-dossier-btn"
+            onClick={() => setDossierOpen(true)}
+            className="px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+          >
+            <FileCheck2 className="w-3.5 h-3.5" />
+            <span>{v121Dossier.openDossierBtn}</span>
+          </button>
           {onOpenBriefingDeck && (
             <button
               type="button"
@@ -315,11 +562,12 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
                   type="button"
                   data-testid={`stage-preset-${presetKey}`}
                   onClick={() => {
+                    setRoleFocus('all');
                     setStagePreset(presetKey);
                     setSectionGroup('all');
                   }}
                   className={`px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
-                    active
+                    active && roleFocus === 'all'
                       ? 'bg-blue-700 text-white border-blue-700'
                       : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
@@ -346,7 +594,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
                 ['wetlab', v112Tabs.groupWetLab],
               ] as [PredictionSectionGroup, string][]
             ).map(([key, label]) => {
-              const active = stagePreset === 'all' && sectionGroup === key;
+              const active = roleFocus === 'all' && stagePreset === 'all' && sectionGroup === key;
               return (
                 <button
                   key={key}
@@ -355,6 +603,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
                   aria-selected={active}
                   data-testid={`pred-subtab-${key}`}
                   onClick={() => {
+                    setRoleFocus('all');
                     setStagePreset('all');
                     setSectionGroup(key);
                   }}
@@ -370,9 +619,17 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
             })}
           </div>
         </div>
-
-        {/* v1.19.0: Sticky Collapsible Section Outline & Keyword Navigator */}
       </div>
+
+      {/* v1.20.0 + v1.23.0: Role / Discipline Focus & Quick Keyword Filter */}
+      <RoleFocusBar
+        value={roleFocus}
+        onChange={handleRoleFocusChange}
+        counts={{ all: 22, medchem: 5, dmpk: 8, cmc: 5, clinical: 6 }}
+        searchQuery={cardSearchQuery}
+        onSearchChange={setCardSearchQuery}
+        matchingCount={matchingCardCount}
+      />
 
       <SectionTocNavigator
         items={tocItems}
@@ -380,8 +637,58 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
         onJump={jumpToSection}
       />
 
+      {cardSearchQuery.trim() !== '' && matchingCardCount === 0 && (
+        <div
+          data-testid="dashboard-card-search-empty"
+          className="bg-slate-50 border border-slate-200 rounded-xl p-6 text-center space-y-2.5"
+        >
+          <p className="text-sm text-slate-600">{V123_COPY[locale].dashboardFilter.noMatchHint}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setCardSearchQuery('');
+              handleRoleFocusChange('all');
+            }}
+            className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+          >
+            {V123_COPY[locale].dashboardFilter.resetFilterBtn}
+          </button>
+        </div>
+      )}
+
+      {/* v1.24.0: Target-Specific Mechanism Pharmacology & GCK Glucose-Dependence Kinetics Lab */}
+      {visTargetMoa && (
+        <div className="space-y-6">
+          <TargetMechanismKineticsCard
+            sectionId="sec-target-mechanism"
+            evaluations={currentRun.evaluations}
+            activeEvaluation={activeEval}
+            target={currentRun.target}
+            onSelectCandidate={setSelectedMolId}
+            onAddCandidate={
+              onAddCandidate
+                ? (name, smiles) => {
+                    onAddCandidate(name, smiles);
+                  }
+                : undefined
+            }
+          />
+          <MoaLeadOptimizerCard
+            evaluations={currentRun.evaluations}
+            target={currentRun.target}
+            onAddCandidate={
+              onAddCandidate
+                ? (name, smiles) => {
+                    onAddCandidate(name, smiles);
+                  }
+                : undefined
+            }
+          />
+        </div>
+      )}
+
       {/* Model Registry Provenance Strip */}
-      {showCore && (
+      {visCore && (
       <section id="sec-core-ml" aria-label={t.predictions.registryAria} className="grid grid-cols-1 md:grid-cols-3 gap-4 scroll-mt-20">
         {benchmarks.map((m) => (
           <div
@@ -414,12 +721,12 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* Indication-Driven MPO Multi-Parameter Weight Optimizer */}
-      {showCore && (
+      {visCore && (
         <MpoOptimizerCard mpoConfig={mpoConfig} onChangeMpo={onChangeMpo} />
       )}
 
       {/* Main Split: ESOL Uncertainty Scale + Active Molecule ADMET Radar & Tox21 Matrix */}
-      {showCore && (
+      {visCore && (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: ESOL Solubility Scale (5 cols) */}
         <section
@@ -608,15 +915,23 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* Calibrated Confidence, XAI Score Attribution & Counterfactual Sensitivity */}
-      {showCore && (
+      {visCore && (
         <InferenceDiagnosticsCard
           evaluation={activeEval}
           target={currentRun.target}
         />
       )}
 
+      {/* v1.23.0: 3D Conformational Strain Energy, IMHB & Chameleonic Permeability Lab */}
+      {visConformation && (
+        <ConformationImhbCard
+          sectionId="sec-conformation-imhb"
+          evaluation={activeEval}
+        />
+      )}
+
       {/* Preclinical Oral PK/PD Plasma Curve & 24h Target Occupancy Simulator */}
-      {showClinical && (
+      {visPkPd && (
         <div id="sec-pk-clinical" className="scroll-mt-20">
           <PkPdSimulatorCard
             evaluation={activeEval}
@@ -628,8 +943,17 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
         </div>
       )}
 
+      {/* v1.20.0: Multi-Organ PBPK Tissue Partitioning (Kp / Kp,uu) & CNS-MPO Lab */}
+      {visPbpk && (
+        <PbpkTissueCnsCard
+          sectionId="sec-pbpk-tissue"
+          evaluation={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
       {/* Preclinical Cardiac Safety (hERG), CYP DDI Inhibition & P-gp Efflux */}
-      {showSafety && (
+      {visSafety && (
         <SafetyPharmacologyCard
           evaluation={activeEval}
           target={currentRun.target}
@@ -640,7 +964,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* FIH Human Dose Prediction & Therapeutic Index (TI) Translation */}
-      {showClinical && (
+      {visPkPd && (
         <HumanDoseCard
           evaluations={currentRun.evaluations}
           target={currentRun.target}
@@ -651,7 +975,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* Physiological pH 7.4 Ionization (pKa / LogD7.4) & Cross-Species Allometric PK */}
-      {showClinical && (
+      {visPkPd && (
         <PkaLogDAllometryCard
           evaluation={activeEval}
           target={currentRun.target}
@@ -662,15 +986,24 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* v1.16.0: Phase I Dose Escalation (BOIN / 3+3) & PopPK Monte Carlo Simulator */}
-      {showClinical && (
+      {visPopPk && (
         <PopPkPhase1Card
           candidate={activeEval}
           target={currentRun.target}
         />
       )}
 
+      {/* v1.23.0: Virtual Patient Cohort Clinical Efficacy Waterfall & Kaplan-Meier Simulator */}
+      {visEfficacy && (
+        <ClinicalEfficacyWaterfallCard
+          sectionId="sec-clinical-efficacy"
+          evaluation={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
       {/* Multi-Objective Pareto Front & Morgan Tanimoto SAR Matrix */}
-      {showSar && (
+      {visSar && (
         <div id="sec-sar-mmp" className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start scroll-mt-20">
           <div className="xl:col-span-6">
             <ParetoFrontCard
@@ -688,17 +1021,8 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
         </div>
       )}
 
-      {/* Matched Molecular Pairs (MMP) & Activity Cliff (SALI) Analyzer */}
-      {showSar && (
-        <MmpActivityCliffCard
-          evaluations={currentRun.evaluations}
-          target={currentRun.target}
-          onSelectMolecule={setSelectedMolId}
-        />
-      )}
-
       {/* Bayesian Active Learning & Expected Information Gain (EI / UCB) */}
-      {(showSar || showWetLab) && (
+      {visActiveLearn && (
         <ActiveLearningCard
           evaluations={currentRun.evaluations}
           target={currentRun.target}
@@ -708,7 +1032,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* DMTA Wet-Lab Assay Feedback & Online Bayesian Calibration */}
-      {showWetLab && (
+      {visWetLab && (
         <div id="sec-wetlab" className="scroll-mt-20">
           <WetLabCalibrationCard
             evaluations={currentRun.evaluations}
@@ -722,7 +1046,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* Live EBI ChEMBL Experimental Bioactivity (IC50/Ki) Lookup */}
-      {showWetLab && (
+      {visWetLab && (
         <ChemblBioactivityCard
           target={currentRun.target}
           activeMoleculeId={activeEval.moleculeId}
@@ -735,7 +1059,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* Multi-Target Cross-Selectivity Matrix */}
-      {showSar && (
+      {visSar && (
         <SelectivityMatrixCard
           evaluations={currentRun.evaluations}
           primaryTarget={currentRun.target}
@@ -746,7 +1070,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* Target Product Profile (TPP) Go/No-Go Compliance Matrix & Veto Attribution */}
-      {showWetLab && (
+      {visWetLab && (
         <TppComplianceCard
           evaluations={currentRun.evaluations}
           target={currentRun.target}
@@ -758,20 +1082,15 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* Virtual Off-Target SafetyScreen-8 & Retrosynthetic Feasibility */}
-      {showOffTargetModality && (
+      {visOffTarget && (
         <OffTargetSynthesisCard
           evaluation={activeEval}
           moleculeDisplayName={activeLocName}
         />
       )}
 
-      {/* v1.14.0: Next-Gen Modality Dry-Lab (PROTAC Degrader & ADC Payload-Linker) */}
-      {showOffTargetModality && (
-        <ModalityLabCard evaluations={currentRun.evaluations} />
-      )}
-
       {/* v1.15.0: Clinical Resistance Mutation & Paralog Isoform Selectivity Lab */}
-      {showClinical && (
+      {visResistance && (
         <div id="sec-resistance" className="scroll-mt-20">
           <ResistanceAndParalogLabCard
             candidate={activeEval}
@@ -781,7 +1100,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* v1.15.0: BCS Biopharmaceutics & CMC Formulation Strategy Advisor */}
-      {showClinical && (
+      {visBcs && (
         <div id="sec-bcs" className="scroll-mt-20">
           <BcsFormulationCard
             candidate={activeEval}
@@ -791,7 +1110,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* v1.16.0: Process Chemistry Scale-Up Route, PMI Green Metrics & CRO Synthesis RFQ */}
-      {showClinical && (
+      {visProcess && (
         <ProcessChemRfqCard
           smiles={activeEval.smiles}
           moleculeName={activeLocName}
@@ -800,7 +1119,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* v1.17.0: IND-Enabling 28-Day GLP Toxicology, Critical-Path Gantt & Budget Planner */}
-      {showClinical && (
+      {visIndGlp && (
         <IndGlpToxGanttCard
           candidate={activeEval}
           target={currentRun.target}
@@ -808,7 +1127,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* v1.17.0: Stereochemistry Audit, Chiral Switch & Atropisomer Lab */}
-      {showClinical && (
+      {visStereo && (
         <StereochemistryLabCard
           smiles={activeEval.smiles}
           moleculeName={activeLocName}
@@ -817,7 +1136,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* v1.18.0: Covalent Warhead Kinetics (k_inact / K_I) & Reversible-Covalent Lab */}
-      {showClinical && (
+      {visCovalent && (
         <CovalentWarheadLabCard
           smiles={activeEval.smiles}
           moleculeName={activeLocName}
@@ -826,10 +1145,10 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* v1.18.0: On-Target Safety, Organ Expression Atlas & Human Genetic Evidence */}
-      {showClinical && <OnTargetSafetyCard target={currentRun.target} />}
+      {visOnTarget && <OnTargetSafetyCard target={currentRun.target} />}
 
       {/* v1.19.0: Clinical DDI (CYP Inhibition/TDI/Induction + Transporters + Co-Medications) */}
-      {showClinical && (
+      {visDdi && (
         <ClinicalDdiLabCard
           sectionId="sec-ddi-lab"
           evaluation={activeEval}
@@ -837,8 +1156,17 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
         />
       )}
 
+      {/* v1.20.0: Reactive Metabolite (GSH Trapping) & Idiosyncratic DILI (DILI-Sim / BSEP) */}
+      {visDili && (
+        <ReactiveMetaboliteDiliCard
+          sectionId="sec-reactive-dili"
+          evaluation={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
       {/* v1.19.0: CMC Salt/Co-Crystal Screening, FaSSIF Food Effect & Forced Degradation */}
-      {showClinical && (
+      {visSaltCmc && (
         <SaltFormulationDegradationCard
           sectionId="sec-salt-cmc"
           evaluation={activeEval}
@@ -846,8 +1174,88 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
         />
       )}
 
+      {/* v1.20.0: ICH M7 Mutagenic Impurity & Nitrosamine (NDSRI / CPCA) Compliance Lab */}
+      {visIchM7 && (
+        <IchM7NitrosamineCard
+          sectionId="sec-ich-m7"
+          evaluation={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
+      {/* Unified Next-Gen Modality Lab (bRo5 PROTAC Degrader & ADC Linker-Payload) */}
+      {visModality && (
+        <ModalityDesignLabCard
+          sectionId="sec-modality-design"
+          evaluation={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
+      {/* Unified Batch SAR Activity Cliff (SALI) Analyzer */}
+      {visSarCliff && (
+        <SarActivityCliffCard
+          sectionId="sec-sar-cliff"
+          evaluations={currentRun.evaluations}
+        />
+      )}
+
+      {/* v1.22.0: Multi-Dose Steady-State PK & Missed-Dose Simulator */}
+      {visSteadyPk && (
+        <SteadyStatePkCard
+          sectionId="sec-steady-pk"
+          evaluation={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
+      {/* v1.21.0: ICH S10 Phototoxicity & ICH S5 Reproductive/EFD Safety Lab */}
+      {visIchS10 && (
+        <IchS10S5SafetyCard
+          sectionId="sec-ich-s10-s5"
+          evaluation={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
+      {/* v1.21.0: Clinical Pharmacology Food Effect & Special Populations Dosing Lab */}
+      {visFoodPop && (
+        <FoodEffectSpecialPopCard
+          sectionId="sec-food-pop"
+          evaluation={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
+      {/* v1.21.0: Companion Diagnostics (CDx) & Patient Stratification Screening Funnel */}
+      {visCdx && (
+        <CdxScreeningFunnelCard
+          sectionId="sec-cdx-funnel"
+          evaluation={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
+      {/* v1.22.0: Global Competitive Landscape & FDA/NMPA/EMA Accelerated Pathways */}
+      {visGlobalReg && (
+        <GlobalRegulatoryCard
+          sectionId="sec-global-reg"
+          evaluation={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
+      {/* v1.23.0: Global Market Access, Net Pricing & 10-Year Peak Sales / LoE Model */}
+      {visCommercial && (
+        <CommercialAccessCard
+          sectionId="sec-commercial-access"
+          evaluation={activeEval}
+          target={currentRun.target}
+        />
+      )}
+
       {/* v1.19.0: Phase II PoC Sample Size, Biomarker Stratification & PoS / eNPV */}
-      {showClinical && (
+      {visPhase2 && (
         <Phase2TrialPosEnpvCard
           sectionId="sec-phase2-enpv"
           evaluation={activeEval}
@@ -856,7 +1264,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
       )}
 
       {/* v1.14.0: Combination Therapy Synergy/DDI & Batch Wet-Lab CSV Parity Benchmark */}
-      {showWetLab && (
+      {visWetLab && (
         <ComboAndBenchmarkCard
           evaluations={currentRun.evaluations}
           target={currentRun.target}
@@ -908,9 +1316,9 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto max-h-[600px] overflow-y-auto">
           <table className="w-full text-left border-collapse text-xs">
-            <thead>
+            <thead className="sticky top-0 bg-white z-10">
               <tr className="border-b border-slate-200 text-[11px] text-slate-500">
                 <th className="py-2.5 pr-3">{t.workspace.colRank}</th>
                 <th className="py-2.5 px-3">{t.workspace.colCandidate}</th>
@@ -925,7 +1333,7 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {sortedEvaluations.map((ev) => {
+              {visibleBatchEvaluations.map((ev) => {
                 const isSelected = ev.moleculeId === activeEval.moleculeId;
                 const locName = localizeCandidateName(ev.moleculeId, ev.name, locale);
                 return (
@@ -985,7 +1393,72 @@ export const PredictionDashboard: React.FC<PredictionDashboardProps> = ({
             </tbody>
           </table>
         </div>
+
+        {sortedEvaluations.length > 50 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs text-slate-600">
+            <span className="font-mono tabular-nums text-[11px]">
+              {batchPageSize === 'all'
+                ? `1–${sortedEvaluations.length} / ${sortedEvaluations.length}`
+                : `${(safeBatchPage - 1) * batchPageSize + 1}–${Math.min(
+                    safeBatchPage * batchPageSize,
+                    sortedEvaluations.length
+                  )} / ${sortedEvaluations.length}`}
+            </span>
+            <div className="flex items-center gap-2">
+              <select
+                aria-label="Batch matrix page size"
+                value={String(batchPageSize)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setBatchPageSize(v === 'all' ? 'all' : (Number(v) as 50 | 100));
+                  setBatchPage(1);
+                }}
+                className="h-7 px-2 text-[11px] font-mono bg-white border border-slate-200 rounded text-slate-700"
+              >
+                <option value="50">50 / {locale === 'en' ? 'page' : '页'}</option>
+                <option value="100">100 / {locale === 'en' ? 'page' : '页'}</option>
+                <option value="all">
+                  {locale === 'ja'
+                    ? `全件 (${sortedEvaluations.length})`
+                    : locale === 'en'
+                      ? `All (${sortedEvaluations.length})`
+                      : `全部 (${sortedEvaluations.length})`}
+                </option>
+              </select>
+              {batchPageSize !== 'all' && batchTotalPages > 1 && (
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={safeBatchPage <= 1}
+                    onClick={() => setBatchPage((p) => Math.max(1, p - 1))}
+                    className="h-7 px-2 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                  >
+                    ←
+                  </button>
+                  <span className="font-mono tabular-nums text-[11px] px-1">
+                    {safeBatchPage} / {batchTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeBatchPage >= batchTotalPages}
+                    onClick={() => setBatchPage((p) => Math.min(batchTotalPages, p + 1))}
+                    className="h-7 px-2 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                  >
+                    →
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </section>
+      {/* v1.21.0: Printable Executive PDF Dossier Modal */}
+      <PrintableDossierModal
+        isOpen={dossierOpen}
+        onClose={() => setDossierOpen(false)}
+        evaluation={activeEval}
+        target={currentRun.target}
+      />
     </div>
   );
 };

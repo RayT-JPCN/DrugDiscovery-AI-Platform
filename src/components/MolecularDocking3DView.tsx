@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { Activity, ChevronDown, ChevronUp, Download, Pause, Play, RotateCcw } from 'lucide-react';
+import { Activity, ChevronDown, ChevronUp, Download, Layers, Pause, Play, RotateCcw } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { ADVANCED_TRANSLATIONS } from '../i18n/advancedTranslations';
 import { ANALYTICS_TRANSLATIONS } from '../i18n/analyticsTranslations';
@@ -28,6 +28,7 @@ import {
 import { simulateMdTrajectory100Ns } from '../scientific/v118Engine';
 import { computeComplexInference } from '../scientific/inferenceEngine';
 import { exportCandidatesSdf, exportDockedComplexPdb } from '../scientific/chemExport';
+import { buildPymolScript, computePocketPlipComparison } from '../scientific/pymolExport';
 import type { ResearchProjectRun } from '../scientific/types';
 import { AlphaFoldConfidencePanel } from './AlphaFoldConfidencePanel';
 import { MutationalResistanceCard } from './MutationalResistanceCard';
@@ -341,6 +342,24 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       overlayEval.smiles
     );
   }, [dockingResult, overlayDockingResult, effectiveEval, overlayEval]);
+
+  const plipComparison = useMemo(() => {
+    if (!dockingResult) return null;
+    return computePocketPlipComparison(dockingResult, overlayDockingResult, currentRun.target);
+  }, [dockingResult, overlayDockingResult, currentRun.target]);
+
+  const recommendedComparator = useMemo(() => {
+    if (!effectiveEval || currentRun.evaluations.length < 2) return null;
+    const others = currentRun.evaluations.filter((e) => e.moleculeId !== effectiveEval.moleculeId);
+    const contrastingVeto = others.find(
+      (e) =>
+        (effectiveEval.mechanismProfile?.verdict === 'LIABILITY_VETO' &&
+          e.mechanismProfile?.verdict === 'OPTIMAL') ||
+        (effectiveEval.mechanismProfile?.verdict !== 'LIABILITY_VETO' &&
+          e.mechanismProfile?.verdict === 'LIABILITY_VETO')
+    );
+    return contrastingVeto ?? others[0] ?? null;
+  }, [currentRun.evaluations, effectiveEval]);
 
   const alphaFoldProfile = useMemo(() => {
     return buildAlphaFoldProfile(currentRun.target, dockingResult?.residues ?? []);
@@ -949,6 +968,46 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
                 ))}
             </select>
           </div>
+          {recommendedComparator && !overlayMolId && (
+            <button
+              type="button"
+              data-testid="docking-quick-overlay-btn"
+              onClick={() => setOverlayMolId(recommendedComparator.moleculeId)}
+              className="h-9 px-3 text-xs font-medium text-cyan-800 bg-cyan-50 hover:bg-cyan-100 border border-cyan-200 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>
+                {locale === 'en'
+                  ? `Overlay vs ${localizeCandidateName(recommendedComparator.moleculeId, recommendedComparator.name, locale).slice(0, 14)}`
+                  : `一键叠加对照 (${localizeCandidateName(recommendedComparator.moleculeId, recommendedComparator.name, locale).slice(0, 12)})`}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="docking-export-pymol-btn"
+            onClick={() => {
+              const pmlText = buildPymolScript(
+                dockingResult,
+                overlayDockingResult,
+                currentRun.target,
+                activePose.poseIndex
+              );
+              const blob = new Blob([pmlText], { type: 'text/plain;charset=utf-8' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `${currentRun.target.symbol}_${dockingResult.moleculeId}${overlayDockingResult ? `_vs_${overlayDockingResult.moleculeId}` : ''}.pml`;
+              a.click();
+              URL.revokeObjectURL(url);
+              setExportNotice(`${exportCopy.exportDoneToast} (PyMOL .pml)`);
+              setTimeout(() => setExportNotice(null), 2600);
+            }}
+            className="h-9 px-3 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{locale === 'en' ? 'PyMOL (.pml)' : '导出 PyMOL (.pml)'}</span>
+          </button>
           <button
             type="button"
             data-testid="export-pdb-btn"
@@ -1573,6 +1632,96 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Key Residue PLIP Interaction Distance Matrix & Dual-Ligand Clinical Binding Notes */}
+      {plipComparison && (
+        <section
+          data-testid="docking-plip-matrix"
+          className="bg-white border border-slate-200 rounded-lg p-5 space-y-3.5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                <Layers className="w-4 h-4 text-cyan-700 shrink-0" />
+                <span>
+                  {locale === 'en'
+                    ? `Key Residue PLIP Distance Matrix & Mechanism Contacts (${locTarget.symbol})`
+                    : `关键残基 PLIP 作用距离对比矩阵与临床机制注释（${locTarget.symbol}）`}
+                </span>
+              </h2>
+              <p className="text-xs text-slate-500">
+                {locale === 'en' ? plipComparison.takeawayEn : plipComparison.takeawayZh}
+              </p>
+            </div>
+            {plipComparison.deltaAffinityKcal !== null && (
+              <span className="text-xs font-mono font-semibold tabular-nums px-2.5 py-1 rounded bg-cyan-50 text-cyan-900 border border-cyan-200 shrink-0">
+                ΔΔG: {plipComparison.deltaAffinityKcal >= 0 ? '+' : ''}
+                {plipComparison.deltaAffinityKcal.toFixed(2)} kcal/mol
+              </span>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-[11px] text-slate-500">
+                  <th className="py-2 pr-3">{locale === 'en' ? 'Residue' : '关键残基'}</th>
+                  <th className="py-2 px-2">{locale === 'en' ? 'Interaction' : '作用类型'}</th>
+                  <th className="py-2 px-2 text-right whitespace-nowrap">
+                    {locale === 'en' ? 'Primary (Å)' : '主配体距离 (Å)'}
+                  </th>
+                  <th className="py-2 px-2 text-right whitespace-nowrap">
+                    {locale === 'en' ? 'Overlay (Å)' : '对照配体 (Å)'}
+                  </th>
+                  <th className="py-2 px-2 text-right whitespace-nowrap">Δ (Å)</th>
+                  <th className="py-2 pl-3">{locale === 'en' ? 'Clinical Mechanism Role' : '临床机制结合意义'}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {plipComparison.rows.map((row) => (
+                  <tr key={row.residueId} className="hover:bg-slate-50">
+                    <td className="py-2.5 pr-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                      {row.residueLabel}
+                    </td>
+                    <td className="py-2.5 px-2 whitespace-nowrap">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[10.5px] font-medium">
+                        {row.interactionType}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-2 text-right font-mono font-semibold tabular-nums text-blue-700 whitespace-nowrap">
+                      {row.primaryDistanceA.toFixed(2)} Å
+                    </td>
+                    <td className="py-2.5 px-2 text-right font-mono tabular-nums text-cyan-800 whitespace-nowrap">
+                      {row.secondaryDistanceA !== null ? `${row.secondaryDistanceA.toFixed(2)} Å` : '—'}
+                    </td>
+                    <td className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                      {row.deltaDistanceA !== null ? (
+                        <span
+                          className={
+                            row.strongerBinder === 'primary'
+                              ? 'text-emerald-700 font-semibold'
+                              : row.strongerBinder === 'secondary'
+                                ? 'text-amber-700 font-semibold'
+                                : 'text-slate-500'
+                          }
+                        >
+                          {row.deltaDistanceA > 0 ? '+' : ''}
+                          {row.deltaDistanceA.toFixed(2)}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 pl-3 text-[11px] text-slate-600 leading-relaxed min-w-[240px]">
+                      {locale === 'en' ? row.clinicalNoteEn : row.clinicalNoteZh}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* AlphaFold 3 Complex Interface Inference Card */}
       {complexInference && (

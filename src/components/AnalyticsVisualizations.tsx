@@ -381,25 +381,26 @@ export const TanimotoSarCard: React.FC<TanimotoSarCardProps> = ({
   const [threshold, setThreshold] = useState<number>(0.35);
   const [pairIndices, setPairIndices] = useState<[number, number]>([0, 1]);
 
+  const matrixEvals = useMemo(() => evaluations.slice(0, 20), [evaluations]);
   const sar = useMemo(
-    () => computeSimilarityAndSarMatrix(evaluations, threshold),
-    [evaluations, threshold]
+    () => computeSimilarityAndSarMatrix(matrixEvals, threshold),
+    [matrixEvals, threshold]
   );
 
-  const safeIdxA = pairIndices[0] < evaluations.length ? pairIndices[0] : 0;
+  const safeIdxA = pairIndices[0] < matrixEvals.length ? pairIndices[0] : 0;
   const safeIdxB =
-    pairIndices[1] < evaluations.length && pairIndices[1] !== safeIdxA
+    pairIndices[1] < matrixEvals.length && pairIndices[1] !== safeIdxA
       ? pairIndices[1]
-      : evaluations.length > 1
+      : matrixEvals.length > 1
         ? safeIdxA === 0
           ? 1
           : 0
         : 0;
 
   const selectedPair = useMemo(() => {
-    if (evaluations.length < 2) return null;
-    return buildPairwiseSarComparison(evaluations[safeIdxA], evaluations[safeIdxB]);
-  }, [evaluations, safeIdxA, safeIdxB]);
+    if (matrixEvals.length < 2) return null;
+    return buildPairwiseSarComparison(matrixEvals[safeIdxA], matrixEvals[safeIdxB]);
+  }, [matrixEvals, safeIdxA, safeIdxB]);
 
   const formatSigned = (val: number, suffix = '', invertGood = false) => {
     const sign = val > 0 ? '+' : '';
@@ -468,7 +469,14 @@ export const TanimotoSarCard: React.FC<TanimotoSarCardProps> = ({
       <div className="space-y-4">
         <div className="space-y-1.5">
           <div className="flex items-baseline justify-between gap-2">
-            <h3 className="text-xs font-semibold text-slate-900">{s.heatmapTitle}</h3>
+            <h3 className="text-xs font-semibold text-slate-900">
+              {s.heatmapTitle}
+              {evaluations.length > 20 && (
+                <span className="ml-2 font-mono font-normal text-[11px] text-blue-700">
+                  (Top 20 / {evaluations.length})
+                </span>
+              )}
+            </h3>
             <span className="text-[11px] text-slate-400">{s.heatmapHint}</span>
           </div>
 
@@ -477,7 +485,7 @@ export const TanimotoSarCard: React.FC<TanimotoSarCardProps> = ({
               <thead>
                 <tr>
                   <th className="p-1.5 text-left text-slate-400 font-normal">ID</th>
-                  {evaluations.map((ev, j) => (
+                  {matrixEvals.map((ev, j) => (
                     <th
                       key={ev.moleculeId}
                       className="p-1.5 text-center font-semibold text-slate-700 whitespace-nowrap"
@@ -492,7 +500,7 @@ export const TanimotoSarCard: React.FC<TanimotoSarCardProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {evaluations.map((rowEv, i) => {
+                {matrixEvals.map((rowEv, i) => {
                   const shortRow = localizeCandidateName(rowEv.moleculeId, rowEv.name, locale).split(
                     ' ('
                   )[0];
@@ -507,7 +515,7 @@ export const TanimotoSarCard: React.FC<TanimotoSarCardProps> = ({
                           #{rowEv.rank} {shortRow.slice(0, 14)}
                         </button>
                       </td>
-                      {evaluations.map((colEv, j) => {
+                      {matrixEvals.map((colEv, j) => {
                         const sim = sar.matrix[i]?.[j] ?? 0;
                         const isDiag = i === j;
                         const isSelectedCell =

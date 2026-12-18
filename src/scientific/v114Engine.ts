@@ -764,6 +764,47 @@ export function buildPreIndMarkdownDossier(params: {
     baseEnpvUsdM: number;
     commercialVerdict: string;
   } | null;
+  pbpkSummary?: {
+    cnsMpoScore: number;
+    kpuuBrain: number;
+    vssLKg: number;
+    phospholipidosisFlag: string;
+    primaryOrganName: string;
+    primaryOrganIc50Hours: number;
+  } | null;
+  ichM7Summary?: {
+    cpcaCategory: string;
+    acceptableIntakeNgDay: number;
+    apiLimitPpm: number;
+    complianceVerdict: string;
+  } | null;
+  reactiveDiliSummary?: {
+    ruleOfTwoTriggered: boolean;
+    dailyCovalentBurdenMg: number;
+    bsepIc50Um: number;
+    idiliRiskScore: number;
+    idiliVerdict: string;
+  } | null;
+  foodPopSummary?: {
+    fedAucRatio: number;
+    foodDirective: string;
+    feRenalFraction: number;
+    severeHepaticDoseLabel: string;
+  } | null;
+  ichS10S5Summary?: {
+    peakUvNm: number;
+    mecAt290To700LmolCm: number;
+    phototoxVerdict: string;
+    efdRiskBand: string;
+    wocbpContraceptionDays: number;
+  } | null;
+  cdxFunnelSummary?: {
+    biomarkerName: string;
+    totalScreenedN: number;
+    screenFailureRatePct: number;
+    diagnosticBudgetUsdK: number;
+    estimatedEnrollmentMonths: number;
+  } | null;
 }): string {
   const {
     target,
@@ -779,6 +820,12 @@ export function buildPreIndMarkdownDossier(params: {
     clinicalDdiSummary,
     saltCmcSummary,
     phase2EnpvSummary,
+    pbpkSummary,
+    ichM7Summary,
+    reactiveDiliSummary,
+    foodPopSummary,
+    ichS10S5Summary,
+    cdxFunnelSummary,
   } = params;
   const leadName = evolution?.bestSnapshot.name ?? dossier?.lead.evaluation.name ?? topEvaluation?.name ?? 'Lead Candidate';
   const leadSmiles = evolution?.bestSnapshot.smiles ?? dossier?.lead.evaluation.smiles ?? topEvaluation?.smiles ?? '';
@@ -789,7 +836,7 @@ export function buildPreIndMarkdownDossier(params: {
   const lines: string[] = [
     `# Pre-IND Candidate Nomination & Markush IP Summary`,
     ``,
-    `- **Generated**: ${dateStr} (旺财工作室 · DrugDiscovery AI Platform v1.19.0)`,
+    `- **Generated**: ${dateStr} (旺财工作室 · DrugDiscovery AI Platform v1.25.0)`,
     `- **Disease / Indication**: ${diseaseQuery || target.diseaseArea}`,
     `- **Nominated Target**: ${target.symbol} (${target.name}) | UniProt: \`${target.uniprotId}\` | PDB: \`${target.pdbId}\``,
     `- **Nominated Lead Compound**: **${leadName}**`,
@@ -911,6 +958,46 @@ export function buildPreIndMarkdownDossier(params: {
     if (phase2EnpvSummary) {
       lines.push(
         `- **Phase II PoC & Commercial Valuation**: Est. \`N = ${phase2EnpvSummary.totalEnrolledN}\` enrolled (\`${phase2EnpvSummary.totalScreenedN}\` CDx screened) | Cumulative LOA \`${phase2EnpvSummary.cumulativePosPct}%\` | Base rNPV/eNPV \`$${phase2EnpvSummary.baseEnpvUsdM}M\` (\`${phase2EnpvSummary.commercialVerdict}\`)`
+      );
+    }
+    nextSecNum += 1;
+  }
+
+  if (pbpkSummary || ichM7Summary || reactiveDiliSummary) {
+    lines.push(``, `## ${nextSecNum}. PBPK Tissue Distribution, ICH M7 Nitrosamine & iDILI Risk Summary`);
+    if (pbpkSummary) {
+      lines.push(
+        `- **Multi-Organ PBPK & CNS-MPO**: Pfizer CNS-MPO \`${pbpkSummary.cnsMpoScore}/6.0\` | \`Kp,uu,brain = ${pbpkSummary.kpuuBrain}\` | Human \`Vss = ${pbpkSummary.vssLKg} L/kg\` | Phospholipidosis \`${pbpkSummary.phospholipidosisFlag}\` | ${pbpkSummary.primaryOrganName} IC50 coverage \`${pbpkSummary.primaryOrganIc50Hours}h/24h\``
+      );
+    }
+    if (ichM7Summary) {
+      lines.push(
+        `- **ICH M7 / NDSRI Nitrosamine Compliance**: CPCA \`${ichM7Summary.cpcaCategory}\` | Acceptable Intake \`AI = ${ichM7Summary.acceptableIntakeNgDay} ng/day\` | API Spec Limit \`${ichM7Summary.apiLimitPpm} ppm\` (\`${ichM7Summary.complianceVerdict}\`)`
+      );
+    }
+    if (reactiveDiliSummary) {
+      lines.push(
+        `- **Reactive Metabolite & iDILI (DILI-Sim / BSEP)**: FDA Rule-of-Two \`${reactiveDiliSummary.ruleOfTwoTriggered ? 'POSITIVE' : 'NEGATIVE'}\` | Daily Covalent Burden \`${reactiveDiliSummary.dailyCovalentBurdenMg} mg/day\` | BSEP \`IC50 = ${reactiveDiliSummary.bsepIc50Um} µM\` | iDILI Score \`${reactiveDiliSummary.idiliRiskScore}/100\` (\`${reactiveDiliSummary.idiliVerdict}\`)`
+      );
+    }
+    nextSecNum += 1;
+  }
+
+  if (foodPopSummary || ichS10S5Summary || cdxFunnelSummary) {
+    lines.push(``, `## ${nextSecNum}. Clinical Pharmacology (Food/Special Pop), ICH S10/S5 & CDx Enrollment`);
+    if (foodPopSummary) {
+      lines.push(
+        `- **Food Effect & Special Populations**: Fed/Fasted AUC \`${foodPopSummary.fedAucRatio}×\` (\`${foodPopSummary.foodDirective}\`) | Renal \`fe = ${Math.round(foodPopSummary.feRenalFraction * 100)}%\` | Child-Pugh C \`${foodPopSummary.severeHepaticDoseLabel}\``
+      );
+    }
+    if (ichS10S5Summary) {
+      lines.push(
+        `- **ICH S10 Phototoxicity & ICH S5 EFD**: UV \`λmax = ${ichS10S5Summary.peakUvNm} nm\`, \`MEC = ${ichS10S5Summary.mecAt290To700LmolCm} L/mol·cm\` (\`${ichS10S5Summary.phototoxVerdict}\`) | EFD Risk \`${ichS10S5Summary.efdRiskBand}\`, WOCBP Contraception \`${ichS10S5Summary.wocbpContraceptionDays} days\``
+      );
+    }
+    if (cdxFunnelSummary) {
+      lines.push(
+        `- **Companion Diagnostics (CDx) Funnel**: \`${cdxFunnelSummary.biomarkerName}\` | Total Screened \`${cdxFunnelSummary.totalScreenedN}\` (\`${cdxFunnelSummary.screenFailureRatePct}%\` screen fail) | Diagnostic Budget \`$${cdxFunnelSummary.diagnosticBudgetUsdK}K\` | Est. Enrollment \`${cdxFunnelSummary.estimatedEnrollmentMonths} mo\``
       );
     }
     nextSecNum += 1;

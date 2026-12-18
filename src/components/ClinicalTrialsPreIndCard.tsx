@@ -26,6 +26,16 @@ import {
   evaluatePhase2AndEnpv,
   evaluateSaltAndSolidStateCmc,
 } from '../scientific/v119Engine';
+import {
+  evaluateIchM7Nitrosamine,
+  evaluatePbpkTissueDistribution,
+  evaluateReactiveMetaboliteDili,
+} from '../scientific/v120Engine';
+import {
+  evaluateCdxScreeningFunnel,
+  evaluateFoodEffectAndSpecialPop,
+  evaluateIchS10S5Safety,
+} from '../scientific/v121Engine';
 
 interface ClinicalTrialsPreIndCardProps {
   target: ProteinTarget;
@@ -142,6 +152,73 @@ export const ClinicalTrialsPreIndCard: React.FC<ClinicalTrialsPreIndCardProps> =
     };
   }, [dossier, topEvaluation, target]);
 
+  const v120Summaries = useMemo(() => {
+    const evalCandidate = dossier?.lead.evaluation ?? topEvaluation ?? null;
+    if (!evalCandidate) {
+      return { pbpkSummary: null, ichM7Summary: null, reactiveDiliSummary: null };
+    }
+    const pbpk = evaluatePbpkTissueDistribution(evalCandidate, target);
+    const m7 = evaluateIchM7Nitrosamine(evalCandidate, target);
+    const dili = evaluateReactiveMetaboliteDili(evalCandidate, target);
+    const primaryOrgan = pbpk.organs.find((o) => o.organId === pbpk.primaryTargetOrgan) ?? pbpk.organs[0];
+    return {
+      pbpkSummary: {
+        cnsMpoScore: pbpk.cnsMpoScore,
+        kpuuBrain: pbpk.kpuuBrain,
+        vssLKg: pbpk.vssLKg,
+        phospholipidosisFlag: pbpk.phospholipidosisFlag,
+        primaryOrganName: primaryOrgan?.organName ?? 'Target Tissue',
+        primaryOrganIc50Hours: primaryOrgan?.ic50CoverageHours ?? 0,
+      },
+      ichM7Summary: {
+        cpcaCategory: m7.cpcaCategory,
+        acceptableIntakeNgDay: m7.acceptableIntakeNgDay,
+        apiLimitPpm: m7.apiLimitPpm,
+        complianceVerdict: m7.complianceVerdict,
+      },
+      reactiveDiliSummary: {
+        ruleOfTwoTriggered: dili.ruleOfTwoTriggered,
+        dailyCovalentBurdenMg: dili.dailyCovalentBurdenMg,
+        bsepIc50Um: dili.bsepIc50Um,
+        idiliRiskScore: dili.idiliRiskScore,
+        idiliVerdict: dili.idiliVerdict,
+      },
+    };
+  }, [dossier, topEvaluation, target]);
+
+  const v121Summaries = useMemo(() => {
+    const evalCandidate = dossier?.lead.evaluation ?? topEvaluation ?? null;
+    if (!evalCandidate) {
+      return { foodPopSummary: null, ichS10S5Summary: null, cdxFunnelSummary: null };
+    }
+    const food = evaluateFoodEffectAndSpecialPop(evalCandidate, target);
+    const s10s5 = evaluateIchS10S5Safety(evalCandidate, target);
+    const cdx = evaluateCdxScreeningFunnel(evalCandidate, target);
+    const sevHep = food.cohorts.find((c) => c.id === 'hepatic_severe');
+    return {
+      foodPopSummary: {
+        fedAucRatio: food.fedAucRatio,
+        foodDirective: food.foodDirective,
+        feRenalFraction: food.feRenalFraction,
+        severeHepaticDoseLabel: sevHep && sevHep.recommendedDoseMg > 0 ? `${sevHep.recommendedDoseMg} mg QD` : 'Avoid',
+      },
+      ichS10S5Summary: {
+        peakUvNm: s10s5.peakUvNm,
+        mecAt290To700LmolCm: s10s5.mecAt290To700LmolCm,
+        phototoxVerdict: s10s5.phototoxVerdict,
+        efdRiskBand: s10s5.efdRiskBand,
+        wocbpContraceptionDays: s10s5.wocbpContraceptionDays,
+      },
+      cdxFunnelSummary: {
+        biomarkerName: cdx.biomarkerName,
+        totalScreenedN: cdx.totalScreenedN,
+        screenFailureRatePct: cdx.screenFailureRatePct,
+        diagnosticBudgetUsdK: cdx.diagnosticBudgetUsdK,
+        estimatedEnrollmentMonths: cdx.estimatedEnrollmentMonths,
+      },
+    };
+  }, [dossier, topEvaluation, target]);
+
   const preIndMarkdown = useMemo(
     () =>
       buildPreIndMarkdownDossier({
@@ -158,6 +235,12 @@ export const ClinicalTrialsPreIndCard: React.FC<ClinicalTrialsPreIndCardProps> =
         clinicalDdiSummary: v119Summaries.clinicalDdiSummary,
         saltCmcSummary: v119Summaries.saltCmcSummary,
         phase2EnpvSummary: v119Summaries.phase2EnpvSummary,
+        pbpkSummary: v120Summaries.pbpkSummary,
+        ichM7Summary: v120Summaries.ichM7Summary,
+        reactiveDiliSummary: v120Summaries.reactiveDiliSummary,
+        foodPopSummary: v121Summaries.foodPopSummary,
+        ichS10S5Summary: v121Summaries.ichS10S5Summary,
+        cdxFunnelSummary: v121Summaries.cdxFunnelSummary,
       }),
     [
       target,
@@ -171,6 +254,8 @@ export const ClinicalTrialsPreIndCard: React.FC<ClinicalTrialsPreIndCardProps> =
       indGlpSummary,
       onTargetSafetySummary,
       v119Summaries,
+      v120Summaries,
+      v121Summaries,
     ]
   );
 

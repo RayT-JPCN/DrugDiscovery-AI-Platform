@@ -23,9 +23,29 @@ import {
   computeHumanDoseAndTi,
 } from './src/scientific/clinicalDoseAndSketcher.ts';
 import {
+  computeAdminUserStats,
+  normalizeUsernameKey,
+  sanitizeRunMetadataPatch,
+  sanitizeServerWorkspaceRun,
+  type ServerWorkspaceRunRecord,
+} from './src/scientific/persistenceUtils.ts';
+import {
   computePkaAndLogDProfile,
   SlidingWindowRateLimiter,
 } from './src/scientific/pkaAllometryAndRateLimit.ts';
+import {
+  getFallbackAlphaFoldEntry,
+  getFallbackChemblRecords,
+  getFallbackPubMedArticles,
+  normalizeAlphaFoldApiPayload,
+  normalizeUniprotAccession,
+} from './src/scientific/externalBioService.ts';
+import {
+  buildServerShareSnapshotRecord,
+  normalizeGovernanceDecision,
+  toPublicShareSnapshot,
+  type ServerShareSnapshotRecord,
+} from './src/scientific/shareSnapshot.ts';
 import {
   buildFallbackDeNovoForTarget,
   buildFallbackTargetsForQuery,
@@ -82,7 +102,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
-app.use(express.json({ limit: '512kb' }));
+app.use(express.json({ limit: '2mb' }));
 
 // Baseline security response headers (iframe-compatible: intentionally omits X-Frame-Options)
 app.use((_req, res, next) => {
@@ -308,8 +328,8 @@ app.post('/api/predictions/run', (req, res) => {
     res.status(400).json({ error: '请至少提供一个候选分子' });
     return;
   }
-  if (body.candidates.length > 20) {
-    res.status(400).json({ error: '单次批量预测最多支持 20 个候选分子' });
+  if (body.candidates.length > 500) {
+    res.status(400).json({ error: '单次批量预测最多支持 500 个候选分子' });
     return;
   }
 
@@ -1002,12 +1022,13 @@ app.post('/api/agent/chat', async (req, res) => {
   }
 });
 
-// 7. Hardened Live External Biomedical Database Proxies (PubChem, UniProt, PubMed, ChEMBL)
+// 7. Hardened Live External Biomedical Database Proxies (PubChem, UniProt, PubMed, ChEMBL, AlphaFold DB)
 const ALLOWED_EXTERNAL_HOSTS = new Set([
   'pubchem.ncbi.nlm.nih.gov',
   'rest.uniprot.org',
   'eutils.ncbi.nlm.nih.gov',
   'www.ebi.ac.uk',
+  'alphafold.ebi.ac.uk',
   'clinicaltrials.gov',
 ]);
 
@@ -1381,15 +1402,31 @@ app.get('/api/external/pubmed', async (req, res) => {
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
+    if (articles.length === 0) {
+      res.json({
+        source: 'NCBI PubMed E-utilities (Curated Cache)',
+        sourceMode: 'fallback_cache',
+        query,
+        articles: getFallbackPubMedArticles(query),
+        fetchedAt: new Date().toISOString(),
+      });
+      return;
+    }
+
     res.json({
       source: 'NCBI PubMed E-utilities',
+      sourceMode: 'live',
       query,
       articles,
       fetchedAt: new Date().toISOString(),
     });
   } catch {
-    res.status(502).json({
-      error: '无法实时连接 NCBI PubMed E-utilities，请稍后重试。',
+    res.json({
+      source: 'NCBI PubMed E-utilities (Curated Cache)',
+      sourceMode: 'fallback_cache',
+      query,
+      articles: getFallbackPubMedArticles(query),
+      fetchedAt: new Date().toISOString(),
     });
   }
 });
@@ -1543,16 +1580,63 @@ app.get('/api/external/chembl', async (req, res) => {
       .sort((a, b) => a.standardValueNm - b.standardValueNm)
       .slice(0, 10);
 
+    const uniprotParam = typeof req.query.uniprotId === 'string' ? req.query.uniprotId : undefined;
+    if (records.length === 0) {
+      res.json({
+        source: 'EBI ChEMBL REST API (Curated Benchmark Cache)',
+        sourceMode: 'fallback_cache',
+        query,
+        matchedTarget,
+        records: getFallbackChemblRecords(query, uniprotParam),
+        fetchedAt: new Date().toISOString(),
+      });
+      return;
+    }
+
     res.json({
       source: 'EBI ChEMBL REST API',
+      sourceMode: 'live',
       query,
       matchedTarget,
       records,
       fetchedAt: new Date().toISOString(),
     });
   } catch {
-    res.status(502).json({
-      error: '无法实时连接 EBI ChEMBL 数据库，请稍后重试。',
+    const uniprotParam = typeof req.query.uniprotId === 'string' ? req.query.uniprotId : undefined;
+    res.json({
+      source: 'EBI ChEMBL REST API (Curated Benchmark Cache)',
+      sourceMode: 'fallback_cache',
+      query,
+      matchedTarget: null,
+      records: getFallbackChemblRecords(query, uniprotParam),
+      fetchedAt: new Date().toISOString(),
+    });
+  }
+});
+
+app.get('/api/external/alphafold', async (req, res) => {
+  const uniprotId = normalizeUniprotAccession(req.query.uniprotId);
+  const symbol = sanitizeExternalQuery(req.query.symbol) ?? undefined;
+  if (!uniprotId) {
+    res.status(400).json({ error: '请提供有效的 UniProt 编号（6-10 位字母数字，如 P35557）' });
+    return;
+  }
+
+  try {
+    const afUrl = `https://alphafold.ebi.ac.uk/api/prediction/${encodeURIComponent(uniprotId)}`;
+    const payload = await fetchAllowlistedJson(afUrl);
+    const entry = normalizeAlphaFoldApiPayload(payload, uniprotId, symbol);
+    res.json({
+      source: 'EBI AlphaFold Protein Structure Database',
+      sourceMode: entry.sourceMode,
+      entry,
+    });
+  } catch {
+    const entry = getFallbackAlphaFoldEntry(uniprotId, symbol);
+    res.json({
+      source: 'EBI AlphaFold Protein Structure Database (Curated Cache)',
+      sourceMode: 'fallback_cache',
+      entry,
     });
   }
 });
@@ -1692,13 +1776,99 @@ async function verifyFirebaseBearerToken(
   }
 }
 
-const serverAccessLogs: AccessLogEntry[] = [];
+const MAX_SERVER_WORKSPACE_RUNS = 300;
+const MAX_SERVER_SHARE_SNAPSHOTS = 200;
+const SERVER_DATA_DIR = path.resolve(__dirname, 'server-data');
+const SERVER_STORE_PATH = path.resolve(SERVER_DATA_DIR, 'platform_store.json');
+
+interface PersistedPlatformStore {
+  accessLogs: AccessLogEntry[];
+  workspaceRuns: ServerWorkspaceRunRecord[];
+  shareSnapshots: ServerShareSnapshotRecord[];
+}
+
+function loadPersistedPlatformStore(): PersistedPlatformStore {
+  try {
+    if (!fs.existsSync(SERVER_STORE_PATH)) {
+      return { accessLogs: [], workspaceRuns: [], shareSnapshots: [] };
+    }
+    const raw = fs.readFileSync(SERVER_STORE_PATH, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<PersistedPlatformStore>;
+    return {
+      accessLogs: Array.isArray(parsed.accessLogs)
+        ? parsed.accessLogs.slice(0, MAX_SERVER_ACCESS_LOGS)
+        : [],
+      workspaceRuns: Array.isArray(parsed.workspaceRuns)
+        ? parsed.workspaceRuns.slice(0, MAX_SERVER_WORKSPACE_RUNS)
+        : [],
+      shareSnapshots: Array.isArray(parsed.shareSnapshots)
+        ? parsed.shareSnapshots.slice(0, MAX_SERVER_SHARE_SNAPSHOTS)
+        : [],
+    };
+  } catch {
+    return { accessLogs: [], workspaceRuns: [], shareSnapshots: [] };
+  }
+}
+
+const initialPlatformStore = loadPersistedPlatformStore();
+const serverAccessLogs: AccessLogEntry[] = initialPlatformStore.accessLogs;
+const serverWorkspaceRuns: ServerWorkspaceRunRecord[] = initialPlatformStore.workspaceRuns;
+const serverShareSnapshots: ServerShareSnapshotRecord[] = initialPlatformStore.shareSnapshots;
+
+function flushPlatformStoreToDisk(): void {
+  try {
+    if (!fs.existsSync(SERVER_DATA_DIR)) {
+      fs.mkdirSync(SERVER_DATA_DIR, { recursive: true });
+    }
+    const tmpPath = `${SERVER_STORE_PATH}.${process.pid}.tmp`;
+    const serialized = JSON.stringify({
+      accessLogs: serverAccessLogs.slice(0, MAX_SERVER_ACCESS_LOGS),
+      workspaceRuns: serverWorkspaceRuns.slice(0, MAX_SERVER_WORKSPACE_RUNS),
+      shareSnapshots: serverShareSnapshots.slice(0, MAX_SERVER_SHARE_SNAPSHOTS),
+    });
+    fs.writeFileSync(tmpPath, serialized, 'utf-8');
+    fs.renameSync(tmpPath, SERVER_STORE_PATH);
+  } catch {
+    // Non-fatal fallback to in-memory state if container filesystem is read-only
+  }
+}
 
 function pushServerAccessLog(entry: AccessLogEntry): void {
   serverAccessLogs.unshift(entry);
   if (serverAccessLogs.length > MAX_SERVER_ACCESS_LOGS) {
     serverAccessLogs.length = MAX_SERVER_ACCESS_LOGS;
   }
+  flushPlatformStoreToDisk();
+}
+
+function upsertServerWorkspaceRun(record: ServerWorkspaceRunRecord): ServerWorkspaceRunRecord {
+  const existingIdx = serverWorkspaceRuns.findIndex(
+    (item) =>
+      item.ownerScopeKey === record.ownerScopeKey &&
+      (item.id === record.id ||
+        (Boolean(record.persistenceSignature) &&
+          item.persistenceSignature === record.persistenceSignature))
+  );
+  if (existingIdx >= 0) {
+    const prev = serverWorkspaceRuns[existingIdx];
+    const merged: ServerWorkspaceRunRecord = {
+      ...prev,
+      ...record,
+      id: prev.id,
+      createdAtIso: prev.createdAtIso,
+      updatedAtIso: new Date().toISOString(),
+    };
+    serverWorkspaceRuns.splice(existingIdx, 1);
+    serverWorkspaceRuns.unshift(merged);
+    flushPlatformStoreToDisk();
+    return merged;
+  }
+  serverWorkspaceRuns.unshift(record);
+  if (serverWorkspaceRuns.length > MAX_SERVER_WORKSPACE_RUNS) {
+    serverWorkspaceRuns.length = MAX_SERVER_WORKSPACE_RUNS;
+  }
+  flushPlatformStoreToDisk();
+  return record;
 }
 
 app.get('/api/access/whoami', (req, res) => {
@@ -1828,6 +1998,434 @@ app.get('/api/access/logs', async (req, res) => {
     },
     serverTimeIso: new Date().toISOString(),
   });
+});
+
+// 8b. Auto-Saved Workspace Results API (Scoped by Verified UID or Guest Username) & Admin Global Database API
+const workspaceWriteLimiter = new SlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  maxKeys: 2000,
+});
+
+app.post('/api/workspace/runs', async (req, res) => {
+  const ip = extractClientIp(
+    req.headers as Record<string, string | string[] | undefined>,
+    req.socket?.remoteAddress ?? req.ip
+  );
+  const rl = workspaceWriteLimiter.check(ip);
+  if (!rl.allowed) {
+    res.status(429).json({ error: 'Too many auto-save requests; please retry shortly.' });
+    return;
+  }
+
+  const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const body = (req.body ?? {}) as { username?: unknown; run?: unknown };
+
+  let ownerContext: {
+    ownerScopeKey: string;
+    ownerId: string;
+    ownerEmail: string | null;
+    ownerDisplayName: string;
+    isAuthenticatedOwner: boolean;
+  };
+
+  if (verifiedUser) {
+    ownerContext = {
+      ownerScopeKey: `uid:${verifiedUser.uid}`,
+      ownerId: verifiedUser.uid,
+      ownerEmail: verifiedUser.email || null,
+      ownerDisplayName: verifiedUser.displayName,
+      isAuthenticatedOwner: true,
+    };
+  } else {
+    const normalizedUsername = normalizeUsernameKey(body.username);
+    if (!normalizedUsername) {
+      res.status(400).json({ error: 'Valid username or Firebase authentication is required.' });
+      return;
+    }
+    const cleanLabel = sanitizeGuestLabel(body.username);
+    ownerContext = {
+      ownerScopeKey: `guest:${normalizedUsername}`,
+      ownerId: `guest_${normalizedUsername.replace(/[^a-z0-9_-]/g, '_').slice(0, 40)}`,
+      ownerEmail: null,
+      ownerDisplayName: cleanLabel || normalizedUsername,
+      isAuthenticatedOwner: false,
+    };
+  }
+
+  const sanitized = sanitizeServerWorkspaceRun(body.run, ownerContext);
+  if (!sanitized) {
+    res.status(400).json({ error: 'Invalid research run payload.' });
+    return;
+  }
+
+  const saved = upsertServerWorkspaceRun(sanitized);
+  res.json({ ok: true, run: saved });
+});
+
+app.get('/api/workspace/runs', async (req, res) => {
+  const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const rawLimit = Number(req.query.limit ?? 50);
+  const limitCount = Number.isFinite(rawLimit)
+    ? Math.min(100, Math.max(1, Math.round(rawLimit)))
+    : 50;
+
+  if (verifiedUser) {
+    const targetScopeKey = `uid:${verifiedUser.uid}`;
+    const runs = serverWorkspaceRuns
+      .filter((r) => r.ownerScopeKey === targetScopeKey)
+      .slice(0, limitCount);
+    res.json({
+      scope: 'user',
+      ownerKey: targetScopeKey,
+      runs,
+      serverTimeIso: new Date().toISOString(),
+    });
+    return;
+  }
+
+  const normalizedUsername = normalizeUsernameKey(req.query.username);
+  if (!normalizedUsername) {
+    res.json({
+      scope: 'anonymous',
+      ownerKey: null,
+      runs: [],
+      serverTimeIso: new Date().toISOString(),
+    });
+    return;
+  }
+
+  // Strictly isolate guest-username records from authenticated Firebase user records
+  const guestScopeKey = `guest:${normalizedUsername}`;
+  const runs = serverWorkspaceRuns
+    .filter((r) => !r.isAuthenticatedOwner && r.ownerScopeKey === guestScopeKey)
+    .slice(0, limitCount);
+
+  res.json({
+    scope: 'username',
+    ownerKey: guestScopeKey,
+    runs,
+    serverTimeIso: new Date().toISOString(),
+  });
+});
+
+app.delete('/api/workspace/runs/:runId', async (req, res) => {
+  const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const runId = String(req.params.runId ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (!runId) {
+    res.status(400).json({ error: 'Invalid runId' });
+    return;
+  }
+
+  const idx = serverWorkspaceRuns.findIndex((r) => r.id === runId);
+  if (idx < 0) {
+    res.status(404).json({ error: 'Run not found' });
+    return;
+  }
+
+  const target = serverWorkspaceRuns[idx];
+  const normalizedUsername = normalizeUsernameKey(req.query.username);
+  const canDelete =
+    Boolean(verifiedUser?.isAdmin) ||
+    (Boolean(verifiedUser) && target.ownerScopeKey === `uid:${verifiedUser!.uid}`) ||
+    (!verifiedUser &&
+      !target.isAuthenticatedOwner &&
+      Boolean(normalizedUsername) &&
+      target.ownerScopeKey === `guest:${normalizedUsername}`);
+
+  if (!canDelete) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+
+  serverWorkspaceRuns.splice(idx, 1);
+  flushPlatformStoreToDisk();
+  res.json({ ok: true, deletedId: runId });
+});
+
+app.patch('/api/workspace/runs/:runId/metadata', async (req, res) => {
+  const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const runId = String(req.params.runId ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (!runId) {
+    res.status(400).json({ error: 'Invalid runId' });
+    return;
+  }
+
+  const idx = serverWorkspaceRuns.findIndex((r) => r.id === runId);
+  if (idx < 0) {
+    res.status(404).json({ error: 'Run not found' });
+    return;
+  }
+
+  const target = serverWorkspaceRuns[idx];
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const normalizedUsername = normalizeUsernameKey(body.username ?? req.query.username);
+  const canUpdate =
+    Boolean(verifiedUser?.isAdmin) ||
+    (Boolean(verifiedUser) && target.ownerScopeKey === `uid:${verifiedUser!.uid}`) ||
+    (!verifiedUser &&
+      !target.isAuthenticatedOwner &&
+      Boolean(normalizedUsername) &&
+      target.ownerScopeKey === `guest:${normalizedUsername}`);
+
+  if (!canUpdate) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+
+  const patch = sanitizeRunMetadataPatch(body);
+  const updated: ServerWorkspaceRunRecord = {
+    ...target,
+    ...patch,
+    updatedAtIso: new Date().toISOString(),
+  };
+  serverWorkspaceRuns[idx] = updated;
+  flushPlatformStoreToDisk();
+  res.json({ ok: true, run: updated });
+});
+
+// Revocable Read-Only Share Snapshots API (PII-stripped public view, owner/admin revoke)
+const SHARE_ID_RE = /^SHR-[a-fA-F0-9]{8,24}$/;
+
+app.post('/api/shares', async (req, res) => {
+  const ip = extractClientIp(
+    req.headers as Record<string, string | string[] | undefined>,
+    req.socket?.remoteAddress ?? req.ip
+  );
+  const rl = workspaceWriteLimiter.check(`share:${ip}`);
+  if (!rl.allowed) {
+    res.status(429).json({ error: 'Too many share creation requests; please retry shortly.' });
+    return;
+  }
+
+  const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const body = (req.body ?? {}) as {
+    username?: unknown;
+    run?: unknown;
+    governanceDecision?: unknown;
+    decisionRationale?: unknown;
+  };
+
+  let ownerContext: {
+    ownerScopeKey: string;
+    ownerId: string;
+    ownerEmail: string | null;
+    ownerDisplayName: string;
+    isAuthenticatedOwner: boolean;
+  };
+
+  if (verifiedUser) {
+    ownerContext = {
+      ownerScopeKey: `uid:${verifiedUser.uid}`,
+      ownerId: verifiedUser.uid,
+      ownerEmail: verifiedUser.email || null,
+      ownerDisplayName: verifiedUser.displayName,
+      isAuthenticatedOwner: true,
+    };
+  } else {
+    const normalizedUsername = normalizeUsernameKey(body.username) || 'researcher';
+    const cleanLabel = sanitizeGuestLabel(body.username) || 'Research Team';
+    ownerContext = {
+      ownerScopeKey: `guest:${normalizedUsername}`,
+      ownerId: `guest_${normalizedUsername.replace(/[^a-z0-9_-]/g, '_').slice(0, 40)}`,
+      ownerEmail: null,
+      ownerDisplayName: cleanLabel,
+      isAuthenticatedOwner: false,
+    };
+  }
+
+  const sanitizedRun = sanitizeServerWorkspaceRun(body.run, ownerContext);
+  if (!sanitizedRun) {
+    res.status(400).json({ error: 'Valid research run payload is required to create a share link.' });
+    return;
+  }
+
+  const shareId = `SHR-${crypto.randomBytes(6).toString('hex')}`;
+  const record = buildServerShareSnapshotRecord({
+    shareId,
+    run: sanitizedRun,
+    ownerScopeKey: ownerContext.ownerScopeKey,
+    ownerId: ownerContext.ownerId,
+    ownerDisplayName: ownerContext.ownerDisplayName,
+    isAuthenticatedOwner: ownerContext.isAuthenticatedOwner,
+    decisionOverride:
+      body.governanceDecision !== undefined
+        ? normalizeGovernanceDecision(body.governanceDecision)
+        : undefined,
+    rationaleOverride:
+      typeof body.decisionRationale === 'string' ? body.decisionRationale : undefined,
+  });
+
+  serverShareSnapshots.unshift(record);
+  if (serverShareSnapshots.length > MAX_SERVER_SHARE_SNAPSHOTS) {
+    serverShareSnapshots.length = MAX_SERVER_SHARE_SNAPSHOTS;
+  }
+  flushPlatformStoreToDisk();
+
+  res.status(201).json({
+    ok: true,
+    shareId: record.shareId,
+    snapshot: toPublicShareSnapshot(record),
+  });
+});
+
+app.get('/api/shares', async (req, res) => {
+  const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const normalizedUsername = normalizeUsernameKey(req.query.username);
+
+  let visible: ServerShareSnapshotRecord[] = [];
+  if (verifiedUser?.isAdmin) {
+    visible = serverShareSnapshots;
+  } else if (verifiedUser) {
+    visible = serverShareSnapshots.filter((s) => s.ownerScopeKey === `uid:${verifiedUser.uid}`);
+  } else if (normalizedUsername) {
+    visible = serverShareSnapshots.filter(
+      (s) => !s.isAuthenticatedOwner && s.ownerScopeKey === `guest:${normalizedUsername}`
+    );
+  } else {
+    visible = serverShareSnapshots.filter(
+      (s) => !s.isAuthenticatedOwner && s.ownerScopeKey === 'guest:researcher'
+    );
+  }
+
+  res.json({
+    shares: visible.slice(0, 40).map((rec) => ({
+      ...toPublicShareSnapshot(rec),
+      runId: rec.runId,
+      revokedAtIso: rec.revokedAtIso,
+    })),
+  });
+});
+
+app.get('/api/shares/:shareId', (req, res) => {
+  const shareId = String(req.params.shareId ?? '').trim();
+  if (!SHARE_ID_RE.test(shareId)) {
+    res.status(400).json({ error: 'Invalid share link identifier.' });
+    return;
+  }
+
+  const found = serverShareSnapshots.find((s) => s.shareId === shareId);
+  if (!found) {
+    res.status(404).json({ error: 'Share snapshot not found.' });
+    return;
+  }
+  if (!found.active) {
+    res.status(410).json({ error: 'This share link has been revoked by its owner.' });
+    return;
+  }
+
+  res.json({
+    snapshot: toPublicShareSnapshot(found),
+  });
+});
+
+app.delete('/api/shares/:shareId', async (req, res) => {
+  const shareId = String(req.params.shareId ?? '').trim();
+  if (!SHARE_ID_RE.test(shareId)) {
+    res.status(400).json({ error: 'Invalid share link identifier.' });
+    return;
+  }
+
+  const found = serverShareSnapshots.find((s) => s.shareId === shareId);
+  if (!found) {
+    res.status(404).json({ error: 'Share snapshot not found.' });
+    return;
+  }
+
+  const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const normalizedUsername = normalizeUsernameKey(req.query.username) || 'researcher';
+  const canRevoke =
+    Boolean(verifiedUser?.isAdmin) ||
+    (Boolean(verifiedUser) && found.ownerScopeKey === `uid:${verifiedUser!.uid}`) ||
+    (!verifiedUser &&
+      !found.isAuthenticatedOwner &&
+      found.ownerScopeKey === `guest:${normalizedUsername}`);
+
+  if (!canRevoke) {
+    res.status(403).json({ error: 'Only the snapshot owner or platform admin can revoke this link.' });
+    return;
+  }
+
+  found.active = false;
+  found.revokedAtIso = new Date().toISOString();
+  flushPlatformStoreToDisk();
+
+  res.json({
+    ok: true,
+    shareId: found.shareId,
+    revokedAtIso: found.revokedAtIso,
+  });
+});
+
+app.get('/api/admin/database', async (req, res) => {
+  const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!verifiedUser?.isAdmin) {
+    res.status(403).json({ error: 'Admin privileges required (kandodotang@gmail.com).' });
+    return;
+  }
+
+  const uniqueOwners = new Set<string>();
+  let authenticatedRuns = 0;
+  let guestRuns = 0;
+  let totalMolecules = 0;
+  for (const run of serverWorkspaceRuns) {
+    uniqueOwners.add(run.ownerScopeKey);
+    if (run.isAuthenticatedOwner) authenticatedRuns += 1;
+    else guestRuns += 1;
+    totalMolecules += run.candidateCount || run.candidates?.length || 0;
+  }
+
+  const perUserStats = computeAdminUserStats(serverWorkspaceRuns);
+
+  res.json({
+    accessLogs: serverAccessLogs,
+    workspaceRuns: serverWorkspaceRuns,
+    perUserStats,
+    stats: {
+      totalAccessLogs: serverAccessLogs.length,
+      totalWorkspaceRuns: serverWorkspaceRuns.length,
+      uniqueUsernames: uniqueOwners.size,
+      authenticatedRuns,
+      guestRuns,
+      totalMolecules,
+    },
+    serverTimeIso: new Date().toISOString(),
+  });
+});
+
+app.post('/api/admin/runs/bulk-delete', async (req, res) => {
+  const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!verifiedUser?.isAdmin) {
+    res.status(403).json({ error: 'Admin privileges required (kandodotang@gmail.com).' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as { runIds?: unknown };
+  if (!Array.isArray(body.runIds) || body.runIds.length === 0) {
+    res.status(400).json({ error: 'runIds array is required.' });
+    return;
+  }
+
+  const idSet = new Set(
+    body.runIds
+      .slice(0, 100)
+      .map((id) => String(id ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64))
+      .filter(Boolean)
+  );
+
+  const deletedIds: string[] = [];
+  for (let i = serverWorkspaceRuns.length - 1; i >= 0; i -= 1) {
+    if (idSet.has(serverWorkspaceRuns[i].id)) {
+      deletedIds.push(serverWorkspaceRuns[i].id);
+      serverWorkspaceRuns.splice(i, 1);
+    }
+  }
+
+  if (deletedIds.length > 0) {
+    flushPlatformStoreToDisk();
+  }
+
+  res.json({ ok: true, deletedCount: deletedIds.length, deletedIds });
 });
 
 // ============================================================================

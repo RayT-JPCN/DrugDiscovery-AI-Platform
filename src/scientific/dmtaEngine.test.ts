@@ -8,8 +8,11 @@ import {
 import { evaluateAndRankCandidates } from './predictions';
 import { runMolecularDocking } from './docking';
 import {
+  buildSampleWetLabCsv,
+  computeCalibrationAnalytics,
   computeSynthesisAndPains,
   computeWetLabCalibration,
+  parseWetLabAssayCsv,
   simulateOralPkPd,
 } from './dmtaEngine';
 import {
@@ -59,6 +62,28 @@ test('computeWetLabCalibration computes affinity RMSE, shrinks 90% conformal unc
   const testedUpdate = cal.updates.find((u) => u.moleculeId === top.moleculeId)!;
   assert.equal(testedUpdate.isMeasured, true);
   assert.equal(testedUpdate.uncertaintyReductionPct, 75);
+});
+
+test('parseWetLabAssayCsv, buildSampleWetLabCsv, and computeCalibrationAnalytics produce R^2, Spearman rho, and multi-round DMTA metrics', () => {
+  const { evaluations } = evaluateAndRankCandidates(
+    DEFAULT_CANDIDATES_BY_TARGET['TARGET-GCK'],
+    gckTarget,
+    SCIENTIFIC_RAG_CORPUS
+  );
+  const csv = buildSampleWetLabCsv(evaluations, gckTarget);
+  const parsed = parseWetLabAssayCsv(`${csv}\nUNKNOWN-MOL-999,50,-3.2,15,,2`, evaluations);
+
+  assert.equal(parsed.matchedCount, evaluations.length);
+  assert.deepEqual(parsed.unmatchedRows, ['UNKNOWN-MOL-999']);
+
+  const summary = computeWetLabCalibration(evaluations, gckTarget, parsed.measurements);
+  const analytics = computeCalibrationAnalytics(summary, parsed.measurements);
+
+  assert.equal(analytics.scatterPoints.length, evaluations.length);
+  assert.ok(analytics.rSquared !== null && analytics.rSquared >= 0 && analytics.rSquared <= 1);
+  assert.ok(analytics.spearmanRho !== null && analytics.spearmanRho >= -1 && analytics.spearmanRho <= 1);
+  assert.ok(analytics.maeKcal !== null && analytics.maeKcal >= 0);
+  assert.ok(analytics.dmtaRounds.length >= 2, 'Should track multiple DMTA rounds');
 });
 
 test('simulateOralPkPd generates 25 hourly points (0..24h) and BID increases exposure vs QD', () => {

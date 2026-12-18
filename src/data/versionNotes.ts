@@ -1,6 +1,6 @@
 import type { Locale } from '../i18n/types';
 
-export const APP_VERSION = 'v1.19.0';
+export const APP_VERSION = 'v1.25.0';
 
 export type ReleaseCategory = 'science' | 'targets' | 'platform' | 'ui';
 export type ChangeKind = 'added' | 'enhanced' | 'validated';
@@ -32,15 +32,471 @@ export const PRODUCT_NAV_LABEL: Record<Locale, string> = {
 
 export const VERSION_UP_NOTES: VersionReleaseNote[] = [
   {
+    version: 'v1.25.0',
+    date: '2026-12-17',
+    timestamp: '2026-12-17 17:42 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '最新版本 · ChEMBL / PubMed / AlphaFold DB 实时联动、机制驱动定向分子改构器、3D 双配体 PLIP 矩阵与 PyMOL 导出、多表 Excel 档案与可撤销只读分享',
+      ja: '最新 · ChEMBL／PubMed／AlphaFold DB リアルタイム連携、作用機序主導の分子改構オプティマイザ、3D 双配体 PLIP マトリクス＆PyMOL 出力、多シート Excel ＆取消可能シェアリンク',
+      en: 'Latest · Live ChEMBL / PubMed / AlphaFold DB Integration, MoA-Guided Lead Optimizer, 3D Dual-Ligand PLIP Matrix & PyMOL Export, Multi-Sheet Excel & Revocable Read-Only Share Links',
+    },
+    summary: {
+      zh: '全面打通「公开权威生物医药数据接入 → 机制瓶颈定向改构 → 3D 结合模式精准对比 → 科研成果多表交付与决策审评分享」闭环：工作台实时联动 AlphaFold DB 与 PubMed，湿实验校准一键回填 ChEMBL 实测 IC50/Ki；新增机制驱动一键定向分子改构器自动修复 GCK/EGFR/PPARG/Mpro 临床瓶颈；3D 对接支持一键临床对照叠加、关键残基 PLIP 距离对比矩阵及 PyMOL 脚本导出；同步交付 4 工作表 Excel (.xlsx) 科研档案、Go / Hold / Kill 决策门控、可撤销免登录只读审评快照与 390px 移动端零横向溢出适配。',
+      ja: '外部公共データベース（AlphaFold DB / PubMed / ChEMBL）のリアルタイム連携、作用機序（MoA）ボトルネックを自動修復するワンクリック分子改構オプティマイザ、3D ドッキングの臨床対照オーバーレイ・残基別 PLIP 距離マトリクス・PyMOL (.pml) スクリプト出力、4 シート Excel (.xlsx) 研究アーカイブ、Go / Hold / Kill 意思決定ゲート、個人情報除去済みかつ即時取消可能な読み取り専用共有リンク、および 390px モバイル完全最適化を実装しました。',
+      en: 'Closes the full translational research loop across live external biomedical databases (AlphaFold DB, PubMed, and 1-click ChEMBL IC50/Ki wet-lab backfill), a MoA-Guided Lead Optimizer that generates bioisosteric analogs to repair GCK/EGFR/PPARG/Mpro clinical bottlenecks, 3D Docking 1-click clinical comparator overlay with residue-level PLIP distance comparison matrix and PyMOL (.pml) export, zero-dependency 4-sheet Excel (.xlsx) research dossiers, persisted Go / Hold / Kill governance gates, PII-stripped revocable read-only share snapshots, and zero-overflow 390px mobile responsive polish.',
+    },
+    highlights: {
+      zh: [
+        '实时外部生物医药数据库联动（AlphaFold DB / PubMed / ChEMBL）：工作台实时查询靶点 AlphaFold 结构版本、pLDDT 分布与 PDB/mmCIF 链接及 PubMed 同行评审文献；湿实验校准支持一键拉取 ChEMBL 真实 IC50/Ki 并回填至校准散点图，服务端白名单代理配合本地精选缓存保障稳定可用。',
+        '机制驱动的一键定向分子改构器（MoA-Guided Lead Optimizer）：针对 GCK 芳基砜低糖过激、EGFR 野生型毒性、PPARG TZD 水肿/心衰、Mpro PAINS 警示等临床瓶颈自动生成 6 个生物电子等排改构体，实时展示综合分/MoA 分/ESOL/4mM 倍数前后对比，支持单个或批量一键加入候选池。',
+        '3D 分子对接与结合模式专业升级：支持一键临床对照配体叠加（如优胜候选体 vs 临床失败标杆）、关键口袋残基 PLIP 作用距离对比矩阵（Ångström 差值与临床机制注释），以及含 PDB 拉取与双配体坐标的 PyMOL（`.pml`）一键脚本导出。',
+        '多表 Excel（`.xlsx`）交付、Go / Hold / Kill 决策门控与可撤销只读审评分享：零外部依赖生成 4 工作表（项目总览 / 全量候选 / 临床机制 / 湿实验 DMTA）标准 `.xlsx` 档案；研究记录新增 Go / Hold / Kill 决策状态与理由持久化（同步加固 Firestore 规则）；支持生成剥离隐私信息的免登录只读分享链接并随时撤销，同时优化 390px 移动端顶部导航实现零横向溢出。',
+      ],
+      ja: [
+        'AlphaFold DB・PubMed リアルタイム連携パネルと、ChEMBL 実測 IC50/Ki データのワンクリック湿実験キャリブレーション反映を追加（ホワイトリストプロキシ＋フォールバックキャッシュ対応）。',
+        'GCK 低血糖ペナルティ・EGFR 野生型毒性・PPARG TZD リスク・Mpro PAINS 等の臨床ボトルネックを狙い撃ちで修復する 6 種バイオアイソスター自動改構オプティマイザを実装。',
+        '3D ドッキング画面にワンクリック臨床対照重ね合わせ、主要残基 PLIP 距離比較マトリクス＆臨床機序注釈、および PyMOL（.pml）スクリプト出力を追加。',
+        '4 シート Excel（.xlsx）ドシエ出力、Go / Hold / Kill ガバナンス判定の Firestore 永続化、個人情報除去＆即時失効対応のログイン不要共有リンク、390px モバイル横スクロールゼロ対応を完了。',
+      ],
+      en: [
+        'Live External Biomedical Databases (AlphaFold DB / PubMed / ChEMBL): real-time AlphaFold structure confidence, PDB/mmCIF links, and PubMed peer-reviewed literature panel in Workspace, plus 1-click ChEMBL experimental IC50/Ki fetch & wet-lab calibration backfill via allowlisted server proxies with curated fallback cache.',
+        'MoA-Guided Lead Optimizer: targets clinical bottlenecks (GCK aryl-sulfone hypoglycemia lock, EGFR WT selectivity, PPARG TZD liability, Mpro PAINS alerts, KRAS/BRAF) to generate 6 valid bioisosteric analogs with live Before-vs-After ESOL/Tox21/MoA deltas and 1-click candidate pool import.',
+        '3D Molecular Docking Upgrade: 1-click clinical comparator dual-ligand overlay, residue-by-residue PLIP interaction distance comparison matrix with clinical mechanism annotations, and complete PyMOL (.pml) script export.',
+        'Multi-Sheet Excel (.xlsx) Dossier, Go / Hold / Kill Governance Gate & Revocable Share Links: zero-dependency 4-sheet OOXML .xlsx export, Firestore-validated Go / Hold / Kill decision fields, PII-stripped login-free read-only review snapshots (?share=...) with instant revocation (410 Gone), and zero-overflow 390px mobile header polish.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'Live External Bio DBs (AlphaFold / PubMed / ChEMBL)',
+        text: {
+          zh: '新增白名单服务端代理 `/api/external/alphafold` 并升级 ChEMBL/PubMed 容错缓存，工作台展示实时结构与文献，湿实验支持一键 ChEMBL IC50/Ki 回填。',
+          ja: '許可ホスト制限付き `/api/external/alphafold` プロキシと ChEMBL/PubMed 連携パネル、湿実験へのワンクリック ChEMBL 反映を追加。',
+          en: 'Added allowlisted `/api/external/alphafold` proxy, resilient ChEMBL/PubMed live+cache endpoints, Workspace bio-database panel, and 1-click ChEMBL wet-lab calibration backfill.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'MoA-Guided Lead Optimizer',
+        text: {
+          zh: '新增机制驱动定向分子改构引擎与交互卡片，自动修复 Piragliatin 低糖过激等临床机制否决并支持前后对比与一键回流候选池。',
+          ja: '臨床ボトルネック（GCK 低糖過活性等）を自動修復し、前後デルタ比較とワンクリック候補追加を行う分子改構エンジンを追加。',
+          en: 'Added mechanism-guided bioisostere analog generator repairing GCK/EGFR/PPARG/Mpro clinical bottlenecks with live Before-vs-After deltas and 1-click pool import.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: '3D Molecular Docking Overlay, PLIP Matrix & PyMOL Export',
+        text: {
+          zh: '新增一键临床对照配体叠加、关键残基 PLIP 作用距离对比矩阵与临床机制注释，以及完整 PyMOL（`.pml`）脚本导出。',
+          ja: 'ワンクリック臨床対照オーバーレイ、主要残基 PLIP 距離比較マトリクス＆機序注釈、PyMOL（.pml）出力を追加。',
+          en: 'Added 1-click clinical comparator overlay, residue-level PLIP distance comparison matrix with clinical mechanism notes, and full PyMOL (.pml) script export.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Multi-Sheet .xlsx Dossier, Go/Hold/Kill Gate & Share Links',
+        text: {
+          zh: '新增零依赖 4 工作表 Excel（`.xlsx`）导出、研究记录 Go / Hold / Kill 决策门控与 Firestore 规则校验、可撤销免登录只读审评分享链接及 390px 移动端布局优化。',
+          ja: '4 シート Excel（.xlsx）出力、Go / Hold / Kill 判定の Firestore ルール対応、取消可能な読み取り専用共有リンク、390px モバイル表示最適化を追加。',
+          en: 'Added zero-dependency 4-sheet .xlsx workbook export, Go / Hold / Kill governance persistence & Firestore rules validation, revocable PII-stripped read-only share snapshots, and 390px zero-overflow mobile polish.',
+        },
+      },
+    ],
+    modules: [
+      'externalBioService',
+      'LiveBioDatabasesCard',
+      'moaLeadOptimizer',
+      'MoaLeadOptimizerCard',
+      'pymolExport',
+      'MolecularDocking3DView',
+      'xlsxExport',
+      'shareSnapshot',
+      'SharedSnapshotReadOnlyView',
+    ],
+  },
+  {
+    version: 'v1.24.0',
+    date: '2026-12-16',
+    timestamp: '2026-12-16 08:15 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '靶点机制药效（MoA）校正排序引擎、GCK 葡萄糖依赖性变构动力学（S0.5 / Hill nH）与临床真实结局 100% 对齐实验室',
+      ja: '標的メカニズム（MoA）補正ランキング、GCK グルコース依存性アロステリック動力学（S0.5 / Hill nH）＆実臨床アウトカム完全一致ラボ',
+      en: 'Target-Mechanism (MoA) Translational Scoring, GCK Glucose-Dependence Allosteric Kinetics (S0.5 / Hill nH) & Clinical Outcome Alignment Lab',
+    },
+    summary: {
+      zh: '直击纯理化（ESOL / Tox21 / QED / Lipinski）排序在 GKA 等复杂变构靶点上的盲区：引入结构驱动的靶点机制药效（MoA）评分与低糖过激一票否决机制，构建 1–20 mM 葡萄糖浓度–酶活 S 型 Hill 动力学模拟器，使 GCK 基准批次排序与真实临床结局达到 100% 一致（#1 多格列艾汀 > #2 TTP399 > #3 Piragliatin > #4 Globalagliatin），并支持一键注入历史失败标杆 MK-0941 对照。',
+      ja: '物性（ESOL/Lipinski）単独評価の盲点を解消する標的メカニズム（MoA）補正スコアリングと GCK グルコース依存性 Hill 動力学ラボを搭載。3–5 mM 低糖域での過活性・低血糖ペナルティにより、実臨床アウトカム（#1 Dorzagliatin > #2 TTP399 > #3 Piragliatin > #4 Globalagliatin）との 100% 一致を達成し、MK-0941 対照のワンクリック追加にも対応しました。',
+      en: 'Eliminates the pure PhysChem/Lipinski ranking blind spot on allosteric targets by integrating a structure-driven Target Mechanism-of-Action (MoA) scoring and low-glucose hypoglycemia veto gate. Models 1–20 mM sigmoidal GCK Hill kinetics (S0.5, nH, Vmax) to achieve 100% concordance with real-world GKA clinical outcomes (#1 Dorzagliatin > #2 TTP399 > #3 Piragliatin > #4 Globalagliatin) with 1-click MK-0941 benchmark injection.',
+    },
+    highlights: {
+      zh: [
+        '新增「结构驱动靶点机制药效（MoA）校正引擎」：识别 GKA 砜基全激活锁、羧酸肝选择性（OATP1B1 / GKRP 保留）与极性溶剂边调节尾，量化 S0.5、Hill 协同系数 nH、4 mM 空腹过激倍数、葡萄糖依赖指数（GDI）与 52 周持久度，同步纳入 SHAP 可解释归因分解。',
+        '修复纯理化排序倒挂：工作台与预测页同步透明展示「理化基线分 → 机制校正分」，GCK 批次排序精准对齐真实临床结局（#1 多格列艾汀唯一获批 > #2 TTP399 肝选择性无低血糖 > #3 Piragliatin 低糖过激终止 > #4 Globalagliatin 礼来终止）。',
+        '新增「GCK 葡萄糖依赖性变构动力学与临床结局对齐实验室」：交互拖动 2–18 mM 血糖探针滑块，直观对比空腹低糖警戒区（3–5 mM）与餐后高糖窗口（10–15 mM）各候选药酶活变化，并支持一键注入默沙东 II 期失败标杆 MK-0941 实时验证。',
+      ],
+      ja: [
+        '構造ベースの標的メカニズム（MoA）スコアリングと低糖過活性ペナルティを導入し、SHAP 寄与分解にも統合。',
+        'ワークスペースおよび予測画面で「物性基準スコア → MoA 補正スコア」を並置表示し、GCK 実臨床順序（Dorzagliatin > TTP399 > Piragliatin > Globalagliatin）と完全一致。',
+        '2–18 mM 血糖プローブスライダー付き 1–20 mM シグモイド曲線と MK-0941 失敗ベンチマーク注入ボタンを実装。',
+      ],
+      en: [
+        'Added structure-driven Target Mechanism (MoA) scoring & low-glucose hypoglycemia veto gate quantifying GCK S0.5, Hill nH, 4 mM fold over-activation, Glucose-Dependence Index (GDI), and 52-week durability, fully integrated into SHAP score attribution.',
+        'Resolved the PhysChem-only ranking inversion: Workspace and Predictions transparently display PhysChem baseline vs MoA-calibrated scores with 100% GKA clinical concordance (#1 Dorzagliatin > #2 TTP399 > #3 Piragliatin > #4 Globalagliatin).',
+        'Added interactive GCK Sigmoidal Kinetics & Clinical Alignment Lab featuring a live 2–18 mM blood glucose probe slider (highlighting 3–5 mM fasting danger vs 10–15 mM postprandial target zones) and 1-click Merck MK-0941 historical failure injection.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'Target Mechanism Pharmacology & GCK Kinetics Engine',
+        text: {
+          zh: '构建基于 SMILES 结构的 GCK Hill 变构动力学模型（S0.5 / nH / 4mM 过激倍数 / GDI / 持久度）与多靶点 MoA 机制判据。',
+          ja: 'SMILES 構造ベースの GCK Hill アロステリック動力学モデルおよび標的 MoA 評価エンジンを構築。',
+          en: 'Built SMILES-driven GCK Hill allosteric kinetics engine (S0.5, nH, 4 mM fold-jump, GDI, durability) and target MoA pharmacology rules.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'Prioritization Ranking, SHAP Attribution & Interactive Kinetics Lab',
+        text: {
+          zh: '将机制药效与低糖一票否决机制融入核心排序及 SHAP 归因，并新增 1–20 mM 交互式 S 型动力学曲线与 MK-0941 一键对照。',
+          ja: 'コアランキングと SHAP 帰属へ MoA 補正を統合し、1–20 mM インタラクティブ動力学曲線と MK-0941 対照機能を追加。',
+          en: 'Integrated MoA calibration and safety veto into core ranking & SHAP attribution, plus interactive 1–20 mM sigmoidal curve and 1-click MK-0941 benchmark.',
+        },
+      },
+    ],
+    modules: [
+      'targetMechanismEngine',
+      'TargetMechanismKineticsCard',
+      'ResearchWorkspace',
+      'PredictionDashboard',
+    ],
+  },
+  {
+    version: 'v1.23.0',
+    date: '2026-12-15',
+    timestamp: '2026-12-15 17:00 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '虚拟患者队列临床疗效瀑布图/KM 生存模拟、全球准入定价与 10 年专利悬崖营收模型、3D 构象应变能与 IMHB 变色龙透膜实验室、看板去重速查与全三语专业指引',
+      ja: '仮想患者コホート臨床有効性ウォーターフォール／KM シミュレーション、グローバル薬価＆10年 LoE 売上モデル、3D 配座ひずみ・IMHB 変色龍透過性ラボ、カード統合検索＆完全3言語ガイダンス',
+      en: 'Virtual Patient Cohort Clinical Efficacy Waterfall/KM Simulator, Global Market Access & 10-Yr LoE Revenue Model, 3D Conformational Strain & IMHB Lab, Dashboard Quick-Filter & Full Trilingual Guidance',
+    },
+    summary: {
+      zh: '将干实验从药化与 PK 延伸至临床疗效终点预测与全球商业化回报闭环：新增 N=40 虚拟患者队列瀑布图与 Kaplan-Meier 生存/降糖/抗病毒对比模拟、US/EU5/中国国谈（NRDL）10 年峰值销售与专利悬崖营收模型、水相 vs 脂膜 3D 构象应变能与分子内氢键（IMHB）变色龙透膜实验室，并完成看板重复卡片精简、实时关键词速查栏及全模块中/日/英三语专业建议本地化。',
+      ja: '臨床エンドポイント予測から商業化収益モデルまで一気通貫で拡張しました。N=40 仮想患者コホートのウォーターフォール＆KM/血糖/抗ウイルス曲線シミュレーション、US/EU5/中国 NRDL 10年売上・特許クリフモデル、水相 vs 脂質膜 3D 配座ひずみ・IMHB 変色龍透過性ラボを搭載し、重複カード整理・リアルタイムキーワード検索・動的ガイダンスの完全3言語化を達成しました。',
+      en: 'Closes the loop from medicinal chemistry to clinical efficacy readouts and commercial revenue forecasting with an N=40 Virtual Patient Cohort Waterfall & KM/Glycemic/Antiviral simulator, a US/EU5/China NRDL 10-year Peak Sales & LoE cliff model, an Aqueous vs Membrane 3D Conformational Strain & IMHB Chameleonicity lab, consolidated zero-duplicate dashboards with live keyword quick-filtering, and full trilingual localization of dynamic scientific guidance.',
+    },
+    highlights: {
+      zh: [
+        '新增「虚拟患者队列临床疗效模拟（瀑布图 + KM 曲线）」：按肿瘤（RECIST 1.1 CR/PR/SD/PD 与 PFS 风险比 HR）、代谢（ΔHbA1c 降糖持久性）与抗病毒（Day-5 病毒载量降幅与康复曲线）自动适配，支持低/RP2D/高三档剂量与生物标志物富集切换，直观权衡 ORR 与 ≥3 级不良反应率。',
+        '新增「全球市场准入、医保定价与 10 年峰值销售 / 专利悬崖模型」：一键切换美国商业医保、欧洲 EU5 HTA 与中国国谈（NRDL），实时调节净药价、峰值份额与上市年份，推演峰值销售额、10 年累计净收入、准入分级及专利到期后仿制药侵蚀曲线。',
+        '新增「3D 构象应变能、IMHB 与变色龙透膜实验室」：对比水相（ε=78）与脂双层膜相（ε=4.8）下的暴露 TPSA 与屏蔽有效 eTPSA（ΔTPSA），识别 5/6 元分子内氢键环与变色龙透膜指数，并拆解生物活性构象扭转应变能。',
+        '精简预测与 AI 发现看板中的旧版重复卡片，在角色聚焦条新增实时关键词速查栏与一键重置，并将 PROTAC/ADC、多剂量稳态 PK 与全球加速审评动态建议全面中/日/英三语化。',
+      ],
+      ja: [
+        '仮想患者 N=40 コホート有効性シミュレーター（RECIST 1.1 腫瘍縮小ウォーターフォール＆KM PFS・ΔHbA1c・抗ウイルス曲線）を追加し、低/RP2D/高用量およびバイオマーカー濃縮切替による ORR と Grade ≥3 AE のトレードオフを可視化。',
+        'US 民間保険・EU5 HTA・中国 NRDL 国談の薬価・ピークシェア・上市年スライダーから 10 年累計売上と特許クリフ（LoE）浸食を推計する商業アクセスモデルを実装。',
+        '水相（ε=78）と脂質膜（ε=4.8）切替で eTPSA 遮蔽量（ΔTPSA）、5/6員 IMHB 環、変色龍指数および結合配座ひずみエネルギーを算出する 3D 配座ラボを追加。',
+        '重複レガシーカードを統合し、ロールバーにリアルタイム検索フィルターを追加、さらに PROTAC/ADC・定常 PK・規制パスウェイの動的ガイダンスを完全 3 言語化しました。',
+      ],
+      en: [
+        'Added N=40 Virtual Patient Cohort Clinical Efficacy Simulator adapting automatically across Oncology (RECIST 1.1 Waterfall & KM PFS vs SoC), Metabolic/T2DM (ΔHbA1c Waterfall & glycemic durability), and Antiviral (Day-5 viral load drop & recovery) with Low/RP2D/High dose and Biomarker-Enriched toggles.',
+        'Added Global Market Access, Net Pricing & 10-Year Peak Sales / LoE Revenue Model across US Commercial, EU5 HTA, and China NRDL with interactive net price, peak share, and launch year controls.',
+        'Added 3D Conformational Strain Energy, IMHB & Chameleonic Permeability Lab contrasting Water (ε=78) exposed TPSA vs Membrane (ε=4.8) shielded eTPSA, 5-/6-membered IMHB ring motifs, Chameleonicity Index, and bioactive torsional strain energy.',
+        'Consolidated duplicate legacy Modality/MMP cards out of Predictions & AI Discovery, added a real-time keyword quick-filter inside the Role Focus bar, and localized all dynamic PROTAC/ADC, Steady-State PK, and Regulatory guidance across zh/ja/en.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'Virtual Patient Cohort Clinical Efficacy Simulator',
+        text: {
+          zh: '新增 N=40 虚拟患者队列瀑布图与对照生存/疗效曲线，支持三类适应症自动切换、剂量档位与伴随诊断富集权衡。',
+          ja: 'N=40 仮想患者コホートのウォーターフォール＆KM/有効性曲線シミュレーター（3疾患領域対応・用量＆バイオマーカー切替）を追加。',
+          en: 'Added deterministic N=40 Virtual Patient Cohort Waterfall & KM/Efficacy curve simulator across Oncology, Metabolic, and Antiviral targets.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Global Market Access & 10-Year Peak Sales / LoE Model',
+        text: {
+          zh: '新增 US / EU5 / 中国国谈（NRDL）净药价、峰值份额与专利到期悬崖 10 年营收柱状预测模型。',
+          ja: 'US・EU5・中国 NRDL 別の薬価・ピークシェア・LoE 特許クリフ 10 年売上モデルを追加。',
+          en: 'Added US Commercial, EU5 HTA, and China NRDL 10-year revenue ramp and post-LoE generic erosion model.',
+        },
+      },
+      {
+        kind: 'added',
+        module: '3D Conformational Strain Energy & IMHB Permeability Lab',
+        text: {
+          zh: '新增水相/脂膜介质切换、IMHB 5/6 元环识别、有效 eTPSA 降幅、变色龙指数与扭转应变能评估。',
+          ja: '水相／脂質膜切替による IMHB 環検出・有効 eTPSA・変色龍指数・配座ひずみエネルギー解析ラボを追加。',
+          en: 'Added Water vs Membrane dielectric switching, 5-/6-membered IMHB motif detection, eTPSA shielding, Chameleonicity Index, and torsional strain energy analysis.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'Dashboard Consolidation, Live Quick-Filter & Trilingual Guidance',
+        text: {
+          zh: '移除旧版重复卡片、新增角色条实时关键词过滤，并完成前沿形态、稳态 PK 与加速审评动态指引的中/日/英三语化。',
+          ja: '旧重複カードの整理、リアルタイムキーワード検索バー追加、および動的ガイダンスの完全 3 言語化を実施。',
+          en: 'Removed legacy duplicate cards, added real-time keyword quick-filtering in Role Focus Bar, and localized all dynamic modality/PK/regulatory guidance across zh/ja/en.',
+        },
+      },
+    ],
+    modules: [
+      'ClinicalEfficacyWaterfallCard',
+      'CommercialAccessCard',
+      'ConformationImhbCard',
+      'RoleFocusBar',
+      'PredictionDashboard',
+      'DiscoveryAutopilotView',
+    ],
+  },
+  {
+    version: 'v1.22.0',
+    date: '2026-12-14',
+    timestamp: '2026-12-14 23:10 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '前沿新分子形态（PROTAC / ADC）、多剂量稳态 PK 模拟、全球竞争格局与加速审评匹配、SAR 活性悬崖矩阵与会话 JSON 快照',
+      ja: '次世代モダリティ（PROTAC / ADC）、反復投与定常 PK、グローバル競合＆迅速審査マッチング、SAR クリフ解析＆セッション JSON スナップショット',
+      en: 'Next-Gen Modality Lab (PROTAC / ADC), Multi-Dose Steady-State PK Simulator, Global Regulatory Pathway Matcher, SAR Activity Cliff Matrix & Session JSON Archive',
+    },
+    summary: {
+      zh: '将平台能力从传统 Ro5 小分子拓展至前沿新分子形态与多日临床给药方案，新增 PROTAC / ADC 实验室、7–14 天多剂量稳态 PK 与漏服模拟、全球竞品/专利悬崖及 FDA/NMPA/EMA 加速审评匹配、批次 SAR 活性悬崖（SALI）矩阵、资产气泡图引线精修与研究会话 JSON 一键导出/恢复。',
+      ja: '次世代モダリティ（bRo5 PROTAC・ADC ペイロード）、7〜14日反復投与定常 PK・飲み忘れシミュレーション、グローバル競合・特許クリフ＆FDA/NMPA/EMA 迅速審査適合、バッチ SAR 活性クリフ（SALI）解析、ポートフォリオ引出線改善、研究セッション JSON エクスポート/復元を追加しました。',
+      en: 'Extends discovery into next-gen modalities and multi-dose clinical pharmacology with a bRo5 PROTAC & ADC Payload lab, 7–14 day steady-state PK & missed-dose simulator, global competitive landscape & FDA/NMPA/EMA expedited pathway matcher, batch SAR Activity Cliff (SALI) analyzer, leader-line portfolio chart polish, and portable JSON session snapshots.',
+    },
+    highlights: {
+      zh: [
+        '新增「前沿新分子形态实验室」：一键切换 PROTAC 降解剂（CRBN/VHL E3、Rigid/PEG/Alkyl 连接子、AbbVie MPS 与 bRo5 五维边界、三元协同 α）与 ADC 载荷（DAR 2–8、HIC 疏水聚集与旁观者效应）。',
+        '新增「多剂量稳态 PK 与临床给药方案模拟器」：支持 QD/BID/QW、PO/IV/SC 给药途径、首日 2× 负荷剂量及第 4 天漏服模拟，实时测算稳态峰谷比、蓄积因子与 Time > IC90 靶点覆盖率。',
+        '新增「全球靶点竞争格局与 FDA / NMPA / EMA 加速审评通道匹配」：对标同靶点临床/上市标杆及专利悬崖年份，自动评估 Fast Track、Breakthrough、Orphan、NMPA 突破性治疗与 EMA PRIME 资格及预计缩减月数。',
+        '新增「批次 SAR 活性悬崖（SALI）矩阵」快速定位高敏感药化位点；精修跨项目气泡图密集区引线避让算法，并在工作台上线研究会话 JSON 快照导出与一键导入恢复。',
+      ],
+      ja: [
+        'PROTAC（CRBN/VHL・リンカー骨格・AbbVie MPS・bRo5 検証・協同性 α）と ADC ペイロード（DAR 2–8・HIC 凝集・バイスタンダー透過）を切り替える次世代モダリティラボを追加。',
+        'QD/BID/QW・PO/IV/SC・負荷投与・飲み忘れ再現を備えた 7〜14 日反復投与定常状態 PK シミュレーター（峰谷比・蓄積 R・Time > IC90）を実装。',
+        'グローバル競合ベンチマーク・特許クリフおよび FDA / NMPA / EMA 迅速審査パスウェイ適合マトリクスを追加。',
+        'Morgan 指紋 Tanimoto × 物性急変の SAR 活性クリフ（SALI）解析、密集バブルの引出線ラベル改善、研究セッション JSON スナップショット入出力を実装。',
+      ],
+      en: [
+        'Added Next-Gen Modality Lab toggling bRo5 PROTAC Degraders (CRBN/VHL, Rigid/PEG/Alkyl linkers, AbbVie MPS, cooperativity α) and ADC Linker-Payloads (DAR 2–8, HIC aggregation, bystander permeability).',
+        'Added 7–14 day Multi-Dose Steady-State PK Simulator (QD/BID/QW, PO/IV/SC, Day-1 2× loading dose, Day-4 missed dose) quantifying peak/trough swings, accumulation R, and steady-state Time > IC90.',
+        'Added Global Competitive Landscape & FDA / NMPA / EMA Accelerated Regulatory Pathway Matcher covering target peer benchmarks, patent cliffs, and estimated review months saved.',
+        'Added Batch SAR Activity Cliff (SALI) Analyzer, upgraded Portfolio Bubble Matrix with radial fan-out leader lines, and added portable Workspace Session JSON export/restore.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'Next-Gen Modality Lab (PROTAC / ADC)',
+        text: {
+          zh: '构建 bRo5 PROTAC 三元复合物与 AbbVie MPS 评分引擎及 ADC DAR/HIC 聚集/旁观者效应评估实验室。',
+          ja: 'bRo5 PROTAC 三者複合体・AbbVie MPS 評価および ADC DAR/HIC・バイスタンダー評価ラボを構築。',
+          en: 'Built bRo5 PROTAC AbbVie MPS & cooperativity engine plus ADC DAR / HIC aggregation & bystander lab.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Multi-Dose Steady-State PK & Global Regulatory',
+        text: {
+          zh: '新增 7–14 天连续给药叠加 PK 模拟器与全球竞品/专利悬崖/FDA-NMPA-EMA 加速审评通道匹配矩阵。',
+          ja: '7〜14 日反復投与 PK シミュレーターおよびグローバル競合・FDA/NMPA/EMA 迅速審査適合マトリクスを追加。',
+          en: 'Added 7–14 day linear superposition steady-state PK simulator and global peer / FDA-NMPA-EMA expedited pathway matcher.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'SAR Activity Cliffs, Portfolio Matrix & Session Archive',
+        text: {
+          zh: '新增 Morgan 指纹两两 SALI 活性悬崖矩阵、跨项目气泡图引线防重叠排布与研究会话 JSON 离线导入/导出。',
+          ja: 'ペアワイズ SALI 活性クリフ解析、ポートフォリオ・バブル図の引出線配置改善、研究セッション JSON 入出力を追加。',
+          en: 'Added pairwise Morgan SALI Activity Cliff matrix, leader-line portfolio label layout, and portable JSON session snapshot import/export.',
+        },
+      },
+    ],
+    modules: [
+      'ModalityDesignLabCard',
+      'SteadyStatePkCard',
+      'GlobalRegulatoryCard',
+      'SarActivityCliffCard',
+      'PortfolioMatrixCard',
+    ],
+  },
+  {
+    version: 'v1.21.0',
+    date: '2026-12-14',
+    timestamp: '2026-12-14 20:15 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '临床食物效应与肝肾调量、ICH S10 光毒与 S5 生殖毒理、CDx 伴随诊断入组漏斗、打印级 PDF 立项简报与跨项目资产组合矩阵',
+      ja: '食事効果＆肝腎障害用量調整、ICH S10 光毒・S5 生殖発生毒性、CDx 患者選抜ファネル、印刷用 PDF ドシエ＆ポートフォリオ・マトリクス',
+      en: 'Clinical Food Effect & Renal/Hepatic Dosing, ICH S10 Phototoxicity & S5 EFD Safety, CDx Patient Screening Funnel, Printable PDF Dossier & Portfolio Bubble Matrix',
+    },
+    summary: {
+      zh: '面向临床药理审评、IND 专项安评与高管管线决策，新增食物效应与肝/肾功能不全调量实验室、ICH S10 光毒与 ICH S5 生殖毒理（EFD/避孕洗脱期）、伴随诊断（CDx）患者入组漏斗，以及一键打印级 PDF 立项简报与跨项目资产组合泡泡图。',
+      ja: '臨床薬理審査・IND 特別毒性・パイプライン意思決定に向け、食事効果＆肝腎機能障害用量調整ラボ、ICH S10 光毒・S5 EFD ラボ、CDx スクリーニング・ファネル、印刷用 PDF ドシエおよびポートフォリオ・バブルマトリクスを追加しました。',
+      en: 'Completes clinical pharmacology, IND special toxicology, and portfolio executive decisioning with Food Effect & Renal/Hepatic Dosing, ICH S10 Phototoxicity & S5 EFD Safety, CDx Screening Funnel, Printable Executive PDF Dossier, and Cross-Project Portfolio Bubble Matrix.',
+    },
+    highlights: {
+      zh: [
+        '新增临床药理食物效应（空腹 vs 高脂餐 24h PK 曲线）与 6 类肝/肾功能不全人群（Child-Pugh A/B/C · CKD 3–5 期）暴露倍增、减量策略及 FDA/NMPA 说明书草案。',
+        '新增 ICH S10 光毒性（260–500 nm 模拟 UV-Vis 光谱与 1,000 MEC 法定豁免线、眼部黑色素亲和）与 ICH S5 胎盘通透率、EFD 致畸警示及育龄受试者避孕洗脱期计算。',
+        '新增伴随诊断（CDx）五阶段患者筛选漏斗，支持实时切换组织 NGS / 液体活检 ctDNA / RT-PCR 并调节目标样本量与中心数，自动测算筛败率、检测预算与入组月数。',
+        '新增一键「打印级 PDF 立项简报」（含 2D 分子结构与全维数据 + 独立 HTML 下载），并在历史对比页新增跨项目资产组合决策矩阵（TPP 达标度 vs 临床风险 vs eNPV 泡泡图）。',
+      ],
+      ja: [
+        '空腹 vs 高脂肪食 24h PK 推移および肝機能（Child-Pugh A/B/C）・腎機能（CKD 3–5）6 コホートの用量調整表と添付文書ドラフトを追加。',
+        'ICH S10 光毒性（UV-Vis 模擬スペクトル・MEC 1,000 基準線）と ICH S5 胎盤移行・EFD アラート・避妊ウォッシュアウト期間算出を実装。',
+        '組織 NGS / ctDNA / PCR 切替対応の 5 段階 CDx 患者スクリーニング・ファネル（脱落率・診断費・組入れ期間）を追加。',
+        '2D 構造付き印刷用 PDF ドシエ（HTML 出力対応）と、履歴ページ上のクロスプロジェクト・ポートフォリオ意思決定バブルマトリクスを追加。',
+      ],
+      en: [
+        'Added Clinical Pharmacology Food Effect (24h Fasted vs High-Fat Fed curve) and 6-cohort Renal/Hepatic impairment dosing matrix with draft FDA/EMA label text.',
+        'Added ICH S10 Phototoxicity (260–500 nm simulated UV-Vis curve vs 1,000 MEC statutory cutoff) and ICH S5 placental transfer, EFD alerts, and WOCBP contraception washout.',
+        'Added interactive 5-stage CDx Patient Screening Funnel with Tissue NGS / Liquid ctDNA / PCR toggle, target N & site sliders, diagnostic budget, and enrollment duration.',
+        'Added 1-click Printable Executive PDF Dossier modal (with 2D structure + standalone HTML download) and Cross-Project Portfolio Bubble Matrix (TPP vs Risk vs eNPV) in History.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'Clinical Pharmacology & Labeling',
+        text: {
+          zh: '实现 Food Effect 空腹/高脂餐 PK 对比与肝损 Child-Pugh A/B/C、肾损 eGFR 剂量调整引擎及说明书草案生成。',
+          ja: '空腹/高脂肪食 PK 比較および肝腎機能障害コホート用量調整エンジンと添付文書ドラフト生成を実装。',
+          en: 'Implemented Fed vs Fasted PK simulator, Child-Pugh & CKD renal/hepatic dosing matrix, and FDA/EMA draft dosing label generator.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'ICH S10 & S5 Special Toxicology',
+        text: {
+          zh: '新增 290–700 nm 发色团 MEC 估算、UV-Vis 吸收光谱图、胎盘通透比与 5×t1/2 避孕洗脱期计算，并自动同步至 Pre-IND 申报包。',
+          ja: '290–700 nm 発色団 MEC 推定・UV-Vis スペクトル・胎盤移行比・避妊期間計算を追加し、Pre-IND 出力へ自動連携。',
+          en: 'Added 290–700 nm chromophore MEC screening, UV-Vis SVG plot, placental transfer, and 5×t1/2 contraception washout synced to Pre-IND export.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'CDx Stratification & Executive Decisioning',
+        text: {
+          zh: '构建 CDx 五阶段临床入组漏斗、打印级 PDF 立项简报弹窗与历史对比页跨项目资产组合决策泡泡图。',
+          ja: 'CDx 5段階組入れファネル、印刷用 PDF 立案ドシエ、およびポートフォリオ・バブルマトリクスを構築。',
+          en: 'Built 5-stage CDx enrollment funnel, Printable Executive PDF Dossier modal, and Cross-Project Portfolio Bubble Matrix in History view.',
+        },
+      },
+    ],
+    modules: [
+      'FoodEffectSpecialPopCard',
+      'IchS10S5SafetyCard',
+      'CdxScreeningFunnelCard',
+      'PrintableDossierModal',
+      'PortfolioMatrixCard',
+    ],
+  },
+  {
+    version: 'v1.20.0',
+    date: '2026-12-14',
+    timestamp: '2026-12-14 19:00 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '多器官 PBPK 组织分布与 CNS-MPO、ICH M7 致突变杂质与亚硝胺 (NDSRI/CPCA)、反应代谢物与 DILI-Sim 肝毒矩阵、岗位聚焦视图切换',
+      ja: '多臓器 PBPK 組織分布＆CNS-MPO、ICH M7 変異原性不純物・ニトロソアミン (CPCA)、反応性代謝物＆DILI-Sim マトリクス、職種フォーカス切替',
+      en: 'Multi-Organ PBPK Tissue & CNS-MPO Lab, ICH M7 Mutagenic Impurity & Nitrosamine (CPCA) Compliance, Reactive Metabolite & DILI-Sim/BSEP Risk Matrix, and Role-Focused Workspace Switcher',
+    },
+    summary: {
+      zh: '面向转化医学组织暴露预测、FDA/EMA 亚硝胺合规、特异质肝毒（iDILI）早期脱毒与长页面岗位聚焦四大核心升级：新增「多器官 PBPK 组织分布（Kp / Kp,uu）与 CNS-MPO 透脑模拟器」，基于 Rodgers-Rowland 机理评估脑、肝、肾、心、肺及肿瘤/靶器官 6 大组织分配、辉瑞 CNS-MPO 六维评分、溶酶体磷脂沉积风险及 24h 血浆 vs 器官游离浓度覆盖曲线；上线「ICH M7 致突变杂质与亚硝胺（NDSRI / CPCA）合规限度实验室」，自动扫描仲胺/叔胺/芳香胺风险位点，按 FDA/EMA CPCA 1–5 级效力计算每日可接受摄入量 AI（26.5–1500 ng/day）与原料药 ppm 放行限度并输出 Class 1–5 清除因子表；推出「反应代谢物（GSH/KCN 捕获）与特异质肝损伤（DILI-Sim / BSEP）风险矩阵」，绘制 FDA Rule-of-Two 二维风险象限图，量化日均共价负荷与 BSEP 抑制并提供结构脱毒改构建议，三项结果均自动同步至 Pre-IND 申报书；同时在性质预测与 AI 新药发现页新增「岗位聚焦视图切换条（全部全景 / 药化与 SAR / DMPK 与毒理 / CMC 与专利 / 临床与商业）」并自动记住用户偏好。',
+      ja: 'トランスレーショナル組織曝露・ICH M7 ニトロソアミン規制対応・特異体質性肝障害（iDILI）早期予測・職種別UX最適化の4大機能を追加：Rodgers-Rowland 機構に基づく6臓器 PBPK 分配係数（Kp/Kp,uu）・Pfizer CNS-MPO 6要素評価・24h 非結合型濃度曲線、FDA/EMA CPCA 1–5 区分による AI（ng/day）・原薬 ppm 規格・パージ係数評価、FDA Rule-of-Two 2次元象限図・共有結合負荷・BSEP 阻害・GSH/KCN トラップ提案（Pre-IND自動同期）、さらに職種別フォーカス表示バー（全体/創薬化学/DMPK/CMC/臨床）を搭載しました。',
+      en: 'Delivered four major translational PK, regulatory CMC, hepatotoxicity de-risking, and UX ergonomics upgrades: launched the Multi-Organ PBPK Tissue Partitioning (Kp / Kp,uu) & Pfizer CNS-MPO Lab (6-organ Rodgers-Rowland distribution, 6-component CNS-MPO score, phospholipidosis screening, and interactive 24h plasma vs organ unbound exposure SVG curves); added the ICH M7 Mutagenic Impurity & Nitrosamine (NDSRI / CPCA) Compliance Lab (automated amine/genotoxic motif scanning, FDA/EMA CPCA Categories 1–5 AI 26.5–1500 ng/day, exact API ppm limit derivation, and Class 1–5 purge factor matrix); introduced the Reactive Metabolite (GSH/KCN Trapping) & Idiosyncratic DILI (DILI-Sim / BSEP) Risk Matrix (calibrated 2D FDA Rule-of-Two quadrant SVG with clinical drug benchmarks, daily covalent burden, BSEP IC50, and MedChem detox swaps), all auto-synced into Pre-IND Markdown dossiers; and added a persistent Role Focus Workspace Switcher across Predictions and AI Discovery.',
+    },
+    highlights: {
+      zh: [
+        '多器官 PBPK 组织分布与 CNS-MPO（PbpkTissueCnsCard）：6 大器官 Kp/Kp,uu、辉瑞 CNS-MPO 六维条形分解、溶酶体磷脂沉积预警及交互式 24h 血浆/靶器官游离浓度曲线。',
+        'ICH M7 与亚硝胺 CPCA 合规实验室（IchM7NitrosamineCard）：仲胺/叔胺/苯胺风险扫描、CPCA 1–5 级 AI（ng/day）与原料药 ppm 限度自动换算及 Class 1–5 清除因子矩阵。',
+        '反应代谢物与特异质肝毒 DILI-Sim 矩阵（ReactiveMetaboliteDiliCard）：FDA Rule-of-Two 二维象限 SVG 图（含 6 种经典对照药）、日共价负荷、BSEP IC50 与 GSH/KCN 捕获方案，同步写入 Pre-IND。',
+        '岗位聚焦视图切换条（RoleFocusBar）：一键按「药化与 SAR / DMPK 与毒理 / CMC 与专利 / 临床与商业」精简长页面并记忆偏好，与悬浮目录实时联动。',
+      ],
+      ja: [
+        '多臓器 PBPK・CNS-MPO ラボ（PbpkTissueCnsCard）：6臓器 Kp/Kp,uu、CNS-MPO 6要素分解、リン脂質症リスク、24h 血漿/臓器非結合曲線。',
+        'ICH M7・ニトロソアミン CPCA ラボ（IchM7NitrosamineCard）：CPCA 1–5 区分 AI 算出、原薬 ppm 限度値および Class 1–5 パージ係数表。',
+        '反応性代謝物・DILI-Sim マトリクス（ReactiveMetaboliteDiliCard）：FDA Rule-of-Two 2D象限図、共有結合負荷、BSEP IC50、GSH/KCN トラップ計画（Pre-IND同期）。',
+        '職種フォーカス切替バー（RoleFocusBar）：創薬化学・DMPK・CMC・臨床の単一領域表示へワンクリック切替し設定を自動保存。',
+      ],
+      en: [
+        'Multi-Organ PBPK & CNS-MPO Lab (PbpkTissueCnsCard): 6-organ Rodgers-Rowland Kp/Kp,uu, 6-component Pfizer CNS-MPO breakdown, phospholipidosis screening, and interactive 24h plasma vs organ unbound curves.',
+        'ICH M7 & Nitrosamine CPCA Compliance Lab (IchM7NitrosamineCard): Automated amine/genotoxic motif audit, CPCA Category 1–5 AI (ng/day), exact API ppm specification limits, and Class 1–5 purge factor matrix.',
+        'Reactive Metabolite & DILI-Sim/BSEP Risk Matrix (ReactiveMetaboliteDiliCard): Calibrated 2D FDA Rule-of-Two quadrant SVG with 6 clinical benchmarks, daily covalent burden, BSEP IC50, and GSH/KCN trapping plans synced to Pre-IND.',
+        'Role Focus Workspace Switcher (RoleFocusBar): Persistent 1-click discipline filtering (All / MedChem & SAR / DMPK & Safety / CMC & Patent / Clinical & BD) synchronized with the Sticky Section TOC.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'PBPK Tissue & CNS-MPO',
+        text: {
+          zh: '新增 6 器官（脑/肝/肾/心/肺/肿瘤）Rodgers-Rowland 分配系数、辉瑞 CNS-MPO 评分与可切换器官的 24h 游离浓度覆盖曲线。',
+          ja: '6臓器 Rodgers-Rowland 分配係数、Pfizer CNS-MPO 6要素評価、臓器切替可能な 24h 非結合型曝露曲線を追加。',
+          en: 'Added 6-organ Rodgers-Rowland tissue partitioning, 6-component Pfizer CNS-MPO scoring, and interactive 24h unbound exposure curves.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'ICH M7 & Nitrosamine',
+        text: {
+          zh: '上线 FDA/EMA CPCA 1–5 级亚硝胺效力分类、每日 AI（ng/day）与原料药 ppm 限度换算及 ICH M7 Class 1–5 清除因子表。',
+          ja: 'FDA/EMA CPCA 1–5 区分ニトロソアミン許容摂取量・原薬 ppm 限度値および ICH M7 パージ係数表を実装。',
+          en: 'Launched FDA/EMA CPCA Category 1–5 nitrosamine AI/ppm limit derivation and ICH M7 Class 1–5 purge factor assessment.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Reactive Metabolite & iDILI',
+        text: {
+          zh: '推出生物活化结构警示、FDA Rule-of-Two 二维 DILI-Sim 象限图、BSEP 抑制评估与 GSH/KCN 捕获方案，并自动同步至 Pre-IND 申报书。',
+          ja: '代謝活性化アラート、FDA Rule-of-Two 2D象限図、BSEP 阻害、GSH/KCN トラップ計画を追加し Pre-IND へ自動同期。',
+          en: 'Added bioactivation alert scanning, 2D FDA Rule-of-Two DILI-Sim quadrant plot, BSEP inhibition, and GSH/KCN assay plans auto-synced to Pre-IND.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'Role Focus UX',
+        text: {
+          zh: '在性质预测与 AI 新药发现页新增可记忆偏好的 5 类岗位聚焦视图切换条，大幅减轻长页面纵向滚动负担。',
+          ja: '物性予測および AI 創薬ページに環境設定保存付きの職種別フォーカス表示バーを追加。',
+          en: 'Added persistent 5-role discipline focus filter bars across Predictions and AI Discovery dashboards to eliminate long-scroll fatigue.',
+        },
+      },
+    ],
+    modules: [
+      'PBPK Tissue & CNS-MPO',
+      'ICH M7 & Nitrosamine CPCA',
+      'Reactive Metabolite & DILI-Sim',
+      'Role Focus Workspace Filter',
+    ],
+  },
+  {
     version: 'v1.19.0',
     date: '2026-12-14',
     timestamp: '2026-12-14 18:15 PST',
     releaseType: 'Minor',
     category: 'science',
     tag: {
-      zh: '最新版本 · 临床 DDI 与转运体实验室、CMC 盐型/共晶与 ICH Q1A 强制降解、Phase II 样本量与 eNPV 评估、科研目录快跳栏与可视化片段拼装器',
-      ja: '最新 · 臨床 DDI＆トランスポーターラボ、CMC 塩型・FaSSIF溶出・強制分解、Phase II 症例数・eNPV 評価、目次ナビゲーター＆ビジュアルフラグメントビルダー',
-      en: 'Latest · Clinical DDI & Transporter Lab, CMC Salt/Co-Crystal & ICH Q1A Forced Degradation, Phase II PoC Sample Size & PoS/eNPV Calculator, Sticky Section TOC & Visual Fragment Builder',
+      zh: '历史版本 · 临床 DDI 与转运体实验室、CMC 盐型/共晶与 ICH Q1A 强制降解、Phase II 样本量与 eNPV 评估、科研目录快跳栏与可视化片段拼装器',
+      ja: '履歴 · 臨床 DDI＆トランスポーターラボ、CMC 塩型・FaSSIF溶出・強制分解、Phase II 症例数・eNPV 評価、目次ナビゲーター＆ビジュアルフラグメントビルダー',
+      en: 'Release · Clinical DDI & Transporter Lab, CMC Salt/Co-Crystal & ICH Q1A Forced Degradation, Phase II PoC Sample Size & PoS/eNPV Calculator, Sticky Section TOC & Visual Fragment Builder',
     },
     summary: {
       zh: '面向临床 DDI 安全申报、固态 CMC 处方开发、Phase II 临床概念验证与商业估值以及全平台交互效率四大核心升级：新增「临床 DDI（药物-药物相互作用）与转运体风险实验室」，模拟五大 CYP 酶可逆抑制/时间依赖性失活 (TDI/MBI)/诱导、P-gp/BCRP/OATP1B1 转运体及 6 类经典合并用药（咪达唑仑、他汀、华法林、奥美拉唑 PPI、伊曲康唑、利福平）AUC 变化倍数与 FDA 临床试验触发判定；上线「CMC 盐型/共晶筛选、FaSSIF 食物效应溶出曲线与 ICH Q1A 强制降解实验室」，筛选 10 种药用反离子并警示亚硝胺/磺酸酯基因毒，绘制 pH 1.2–6.8 及空腹/餐后 45 分钟溶出曲线与 5 类强制降解热图；推出「Phase II PoC 样本量计算、生物标志物分层与项目 PoS / eNPV 评估器」，支持双臂 RCT / 单臂 Simon 切换及实时调节阳性率、检出力与峰值销售，输出入组/筛选人数、Phase I→NDA 瀑布及 Bear/Base/Bull 净现值，并自动同步至 Pre-IND 申报书；新增「长页面悬浮科研目录导航（支持 4 大分组与关键词搜索）」与「分子探索器可视化药化片段拼装器（4 大药化策略、Undo/Redo 与实时差值对比）」。',

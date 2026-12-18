@@ -93,6 +93,46 @@ export async function listCloudPipelineCandidates(
   }
 }
 
+export async function listAllCloudPipelineCandidatesForAdmin(
+  user: User
+): Promise<ProgramPipelineCandidate[]> {
+  if (!user.emailVerified) return [];
+  const colPath = 'programCandidates';
+  try {
+    const q = query(
+      collection(db, colPath),
+      orderBy('updatedAt', 'desc'),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ownerId: String(data.ownerId ?? ''),
+        programName: String(data.programName ?? 'Drug Program'),
+        targetSymbol: String(data.targetSymbol ?? 'TARGET'),
+        moleculeName: String(data.moleculeName ?? 'Lead'),
+        smiles: String(data.smiles ?? ''),
+        stage: (data.stage as PipelineStage) ?? 'HIT',
+        decision: (data.decision as PipelineDecision) ?? 'PENDING',
+        mpoScore: Number(data.mpoScore ?? 0),
+        fihDoseMg: Number(data.fihDoseMg ?? 100),
+        logD74: Number(data.logD74 ?? 2),
+        bcsClass: (data.bcsClass as BcsClass) ?? 'BCS IIa',
+        reviewNote: String(data.reviewNote ?? ''),
+        reviewerEmail: String(data.reviewerEmail ?? ''),
+        status: data.status === 'archived' ? 'archived' : 'active',
+        storageMode: 'cloud',
+        createdAtIso: toIso(data.createdAt),
+        updatedAtIso: toIso(data.updatedAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+  }
+}
+
 export async function createCloudPipelineCandidate(
   user: User,
   payload: {

@@ -1,3 +1,5 @@
+import type { TargetMechanismProfile } from './targetMechanismEngine';
+
 export type NavigationTab =
   | 'workspace'
   | 'discovery'
@@ -140,7 +142,11 @@ export interface CandidateEvaluation {
   esol: EsolPrediction;
   tox21: Tox21Prediction;
   admet: AdmetProfile;
-  compositeScore: number; // 0..100 transparent heuristic prioritization
+  compositeScore: number; // 0..100 mechanism-calibrated translational prioritization
+  /** Pure physicochemical / ESOL / Tox21 / QED / Lipinski score prior to target MoA calibration */
+  physChemScore?: number;
+  /** Target-specific pharmacology & mechanism-of-action fitness profile (e.g., GCK glucose-dependence) */
+  mechanismProfile?: TargetMechanismProfile;
   rank: number;
   priorityTier: '优先推进' | '备选优化' | '风险复核';
   evidenceCount: number;
@@ -187,6 +193,7 @@ export interface AgentExecutionLog {
   researchId: string;
   agentName:
     | 'Supervisor Agent'
+    | 'vHTS Triage Agent'
     | 'Research Agent'
     | 'Target Agent'
     | 'Molecule Agent'
@@ -250,6 +257,19 @@ export interface GeminiResearchReport {
   scientificDisclaimer: string;
 }
 
+export interface VhtsSyncSummary {
+  source: 'builtin' | 'custom';
+  targetId: string;
+  targetSymbol: string;
+  totalInputCount: number;
+  validCount: number;
+  passedCount: number;
+  clusterCount: number;
+  syncedCount: number;
+  syncMode: 'replace' | 'append';
+  durationMs: number;
+}
+
 export interface ResearchProjectRun {
   researchId: string;
   target: ProteinTarget;
@@ -259,4 +279,5 @@ export interface ResearchProjectRun {
   agentLogs: AgentExecutionLog[];
   createdAt: string;
   aiReport: GeminiResearchReport | null;
+  vhtsSummary?: VhtsSyncSummary | null;
 }

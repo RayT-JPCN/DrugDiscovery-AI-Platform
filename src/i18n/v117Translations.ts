@@ -70,6 +70,21 @@ export interface V117Translations {
     colLogSTox: string;
     colMpo: string;
     colActions: string;
+    linkedTargetLabel: string;
+    uploadFileBtn: string;
+    loadSample300Btn: string;
+    parsedCountPrefix: string;
+    autoSyncLabel: string;
+    syncLimitLabel: string;
+    syncModeReplace: string;
+    syncModeAppend: string;
+    syncNowBtn: string;
+    jumpWorkspaceBtn: string;
+    restoreDefaultBtn: string;
+    syncBannerPrefix: string;
+    syncBannerFallbackNote: string;
+    vhtsAgentRole: string;
+    vhtsBadgePrefix: string;
   };
 }
 
@@ -126,7 +141,7 @@ export const V117_COPY: Record<Locale, V117Translations> = {
     },
     vhtsFunnel: {
       title: '百级分子虚拟高通量筛选漏斗（vHTS Funnel）与化学空间骨架聚类图',
-      subtitle: '突破单批 20 分子上限，支持内置 120 分子六大母核库或自定义 300 分子 SMILES 列表，逐级过滤并绘制 2D 化学空间聚类散点图',
+      subtitle: '支持内置 120 分子六大母核库或自定义 ≤500 条 SMILES 列表，逐级过滤、绘制 2D 化学空间聚类图，并可同步至候选分子列表',
       runBuiltinBtn: '运行 120 分子基准库 vHTS 筛选',
       runCustomBtn: '运行自定义库筛选',
       customToggleBtn: '粘贴自定义分子库 (≤300)',
@@ -144,6 +159,21 @@ export const V117_COPY: Record<Locale, V117Translations> = {
       colLogSTox: 'LogS / Tox21',
       colMpo: 'MPO 评分',
       colActions: '操作',
+      linkedTargetLabel: '联动蛋白靶点',
+      uploadFileBtn: '上传 CSV / SMI 文件',
+      loadSample300Btn: '填充 300 条示例 SMILES',
+      parsedCountPrefix: '已识别',
+      autoSyncLabel: '筛选后自动联动工作台（更新候选分子、排序与执行追踪）',
+      syncLimitLabel: '同步 Top',
+      syncModeReplace: '替换候选池',
+      syncModeAppend: '追加至候选池',
+      syncNowBtn: '一键同步 Top 命中至工作台',
+      jumpWorkspaceBtn: '查看上方执行追踪与排序 ↑',
+      restoreDefaultBtn: '恢复靶点默认分子',
+      syncBannerPrefix: '已与上方工作台全链路联动',
+      syncBannerFallbackNote: '（已按最高 MPO 补足代表分子）',
+      vhtsAgentRole: '百级分子虚拟筛选漏斗与化学空间聚类',
+      vhtsBadgePrefix: 'vHTS 联动',
     },
   },
   ja: {
@@ -198,7 +228,7 @@ export const V117_COPY: Record<Locale, V117Translations> = {
     },
     vhtsFunnel: {
       title: '仮想ハイスループットスクリーニング (vHTS) ファネル＆ケミカルスペース骨格マップ',
-      subtitle: '内蔵 120 化合物 6 骨格ライブラリまたは独自 SMILES（最大 300 件）を 5 段階フィルタで選別し、2D ケミカルスペース骨格クラスタ図を描画',
+      subtitle: '内蔵 120 化合物 6 骨格ライブラリまたは独自 SMILES（最大 500 件）を 5 段階フィルタで選別し、2D ケミカルスペース骨格クラスタ図を描画・同期',
       runBuiltinBtn: '120 化合物基準庫 vHTS 実行',
       runCustomBtn: 'カスタム庫をスクリーニング',
       customToggleBtn: '独自ライブラリ貼付 (≤300)',
@@ -216,6 +246,21 @@ export const V117_COPY: Record<Locale, V117Translations> = {
       colLogSTox: 'LogS / Tox21',
       colMpo: 'MPO スコア',
       colActions: '操作',
+      linkedTargetLabel: '連携ターゲット',
+      uploadFileBtn: 'CSV / SMI ファイル読込',
+      loadSample300Btn: '300 件サンプル入力',
+      parsedCountPrefix: '解析済み',
+      autoSyncLabel: 'スクリーニング後にワークスペースへ自動連携（候補・順位・実行トレース）',
+      syncLimitLabel: '同期 Top',
+      syncModeReplace: '候補を置換',
+      syncModeAppend: '候補へ追加',
+      syncNowBtn: 'Top ヒットを一括同期',
+      jumpWorkspaceBtn: '上の実行トレース・順位を見る ↑',
+      restoreDefaultBtn: '既定候補に戻す',
+      syncBannerPrefix: 'ワークスペース全体と連携済み',
+      syncBannerFallbackNote: '（高 MPO 有効化合物で補完）',
+      vhtsAgentRole: '大規模 vHTS ファネル選別＆骨格クラスタリング',
+      vhtsBadgePrefix: 'vHTS 連携',
     },
   },
   en: {
@@ -270,7 +315,7 @@ export const V117_COPY: Record<Locale, V117Translations> = {
     },
     vhtsFunnel: {
       title: 'Batch Virtual High-Throughput Screening (vHTS) Funnel & Chemical Space Scaffold Map',
-      subtitle: 'Screens 120 curated 6-scaffold library compounds (or up to 300 custom SMILES) through a 5-stage triage funnel and projects hits onto an interactive 2D chemical-space cluster map',
+      subtitle: 'Screens 120 curated 6-scaffold library compounds (or up to 500 custom SMILES) through a 5-stage triage funnel, projects 2D chemical-space clusters, and syncs up to 500 hits to Workspace',
       runBuiltinBtn: 'Run 120-Compound Benchmark vHTS',
       runCustomBtn: 'Screen Custom Library',
       customToggleBtn: 'Paste Custom Library (≤300)',
@@ -288,6 +333,21 @@ export const V117_COPY: Record<Locale, V117Translations> = {
       colLogSTox: 'LogS / Tox21',
       colMpo: 'MPO Score',
       colActions: 'Actions',
+      linkedTargetLabel: 'Linked Target',
+      uploadFileBtn: 'Upload CSV / SMI',
+      loadSample300Btn: 'Load 300 Sample SMILES',
+      parsedCountPrefix: 'Parsed',
+      autoSyncLabel: 'Auto-sync to Workspace after run (candidates, ranking & agent trace)',
+      syncLimitLabel: 'Sync Top',
+      syncModeReplace: 'Replace batch',
+      syncModeAppend: 'Append to batch',
+      syncNowBtn: 'Sync Top Hits to Workspace',
+      jumpWorkspaceBtn: 'View Trace & Ranking ↑',
+      restoreDefaultBtn: 'Restore Defaults',
+      syncBannerPrefix: 'Synced with Workspace',
+      syncBannerFallbackNote: ' (supplemented with highest-MPO valid molecules)',
+      vhtsAgentRole: 'Batch vHTS Funnel Triage & Scaffold Clustering',
+      vhtsBadgePrefix: 'vHTS Linked',
     },
   },
 };

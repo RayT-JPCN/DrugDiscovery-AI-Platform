@@ -30,8 +30,9 @@ test('Dirty Dozen security invariants are enforced by firestore.rules', () => {
   // 1 & 2: Authenticated + email_verified gate on reads and writes
   assert.match(rules, /request\.auth\.token\.email_verified\s*==\s*true/);
   assert.match(rules, /allow get:\s*if isVerifiedUser\(\)/);
-  // 3 & 4: Ownership + bounded limit enforced on list (no blanket/unbounded reads)
-  assert.match(rules, /allow list:\s*if isVerifiedUser\(\)\s*&&\s*existing\(\)\.ownerId\s*==\s*request\.auth\.uid\s*&&\s*request\.query\.limit\s*!=\s*null\s*&&\s*request\.query\.limit\s*<=\s*30/);
+  // 3 & 4: Ownership or verified Admin + bounded limit enforced on list (no blanket/unbounded reads)
+  assert.match(rules, /allow list:\s*if isVerifiedUser\(\)\s*&&\s*\(existing\(\)\.ownerId\s*==\s*request\.auth\.uid\s*\|\|\s*isAdmin\(\)\)\s*&&\s*request\.query\.limit\s*!=\s*null\s*&&\s*request\.query\.limit\s*<=\s*100/);
+  assert.match(rules, /allow get:\s*if isVerifiedUser\(\)\s*&&\s*isValidId\(runId\)\s*&&\s*\(existing\(\)\.ownerId\s*==\s*request\.auth\.uid\s*\|\|\s*isAdmin\(\)\)/);
   // 5: Strict keys (hasAll + hasOnly) to defeat Shadow Updates
   assert.match(rules, /data\.keys\(\)\.hasAll\(/);
   assert.match(rules, /data\.keys\(\)\.hasOnly\(/);
@@ -47,7 +48,10 @@ test('Dirty Dozen security invariants are enforced by firestore.rules', () => {
   assert.match(rules, /existing\(\)\.status\s*!=\s*'archived'/);
   assert.match(rules, /function isParentRunActiveOwner\(runId\)/);
   assert.match(rules, /get\(parentRunPath\(runId\)\)\.data\.status\s*==\s*'active'/);
-  // 10 & 11: Bounded arrays, cross-field parity, & action-based affectedKeys().hasOnly()
+  // 10 & 11: Bounded arrays (<= 500), cross-field parity, & action-based affectedKeys().hasOnly()
+  assert.match(rules, /data\.candidateCount\s+is\s+int\s+&&\s+data\.candidateCount\s*>=\s*1\s+&&\s+data\.candidateCount\s*<=\s*500/);
+  assert.match(rules, /data\.candidates\s+is\s+list\s+&&\s+data\.candidates\.size\(\)\s*>=\s*1\s+&&\s+data\.candidates\.size\(\)\s*<=\s*500/);
+  assert.match(rules, /item\.rank\s+is\s+int\s+&&\s+item\.rank\s*>=\s*1\s+&&\s+item\.rank\s*<=\s*500/);
   assert.match(rules, /data\.candidates\.size\(\)\s*==\s*data\.candidateCount/);
   assert.match(rules, /data\.evaluationSummaries\.size\(\)\s*==\s*data\.candidates\.size\(\)/);
   assert.match(rules, /data\.hasAiReport\s*==\s*\('aiReport' in data\)/);
@@ -60,7 +64,10 @@ test('Dirty Dozen security invariants are enforced by firestore.rules', () => {
 test('blueprint maxLength constraints match firestore.rules validation bounds', () => {
   const runProps = blueprint.entities.ResearchRun.properties;
   assert.equal(runProps.researchGoal.maxLength, 600);
+  assert.equal(runProps.ownerEmail.maxLength, 160);
+  assert.equal(runProps.ownerDisplayName.maxLength, 120);
   assert.match(rules, /isValidString\(data\.researchGoal,\s*1,\s*600\)/);
+  assert.match(rules, /isValidString\(data\.ownerDisplayName,\s*1,\s*120\)/);
   assert.equal(blueprint.entities.AgentChatMessage.properties.content.maxLength, 6000);
   assert.match(rules, /isValidString\(data\.content,\s*1,\s*6000\)/);
   assert.equal(blueprint.entities.AssayFeedback.properties.moleculeId.maxLength, 40);
@@ -133,4 +140,30 @@ test('v1.15.0 programCandidates collection enforces Eight Pillars, blueprint max
   assert.match(rules, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['stage', 'decision', 'reviewNote', 'programName', 'updatedAt'\]\)/);
   assert.match(rules, /allow list:\s*if isVerifiedUser\(\)\s*&&\s*\(existing\(\)\.ownerId\s*==\s*request\.auth\.uid\s*\|\|\s*isAdmin\(\)\)\s*&&\s*request\.query\.limit\s*!=\s*null\s*&&\s*request\.query\.limit\s*<=\s*50/);
 });
+
+test('ResearchRun metadata and Go/Hold/Kill decision gate fields enforce blueprint bounds and Action 3 update gate', () => {
+  const runProps = blueprint.entities.ResearchRun.properties;
+  assert.equal(runProps.projectFolder.maxLength, 60);
+  assert.equal(runProps.reviewNote.maxLength, 600);
+  assert.equal(runProps.decisionRationale.maxLength, 600);
+  assert.equal(runProps.decisionBy.maxLength, 80);
+  assert.equal(runProps.decisionUpdatedAtIso.maxLength, 64);
+  assert.ok(runProps.tags);
+  assert.ok(runProps.isStarred);
+  assert.ok(runProps.governanceDecision);
+  assert.match(rules, /isValidString\(data\.projectFolder,\s*0,\s*60\)/);
+  assert.match(rules, /isValidString\(data\.reviewNote,\s*0,\s*600\)/);
+  assert.match(rules, /data\.tags is list && data\.tags\.size\(\) <= 8/);
+  assert.match(rules, /data\.isStarred is bool/);
+  assert.match(rules, /data\.governanceDecision in \['PENDING', 'GO', 'HOLD', 'KILL'\]/);
+  assert.match(rules, /isValidString\(data\.decisionRationale,\s*0,\s*600\)/);
+  assert.match(rules, /isValidString\(data\.decisionBy,\s*1,\s*80\)/);
+  assert.match(rules, /isValidString\(data\.decisionUpdatedAtIso,\s*1,\s*64\)/);
+  assert.match(
+    rules,
+    /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\[\s*'projectFolder',\s*'tags',\s*'reviewNote',\s*'isStarred',\s*'governanceDecision',\s*'decisionRationale',\s*'decisionBy',\s*'decisionUpdatedAtIso',\s*'updatedAt'\s*\]\)/
+  );
+});
+
+
 

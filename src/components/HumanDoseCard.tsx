@@ -29,12 +29,20 @@ export const HumanDoseCard: React.FC<HumanDoseCardProps> = ({
   const { locale } = useI18n();
   const copy = V111_COPY[locale].humanDose;
 
+  const scopedEvaluations = useMemo(() => {
+    if (evaluations.length <= 20) return evaluations;
+    const top20 = evaluations.slice(0, 20);
+    if (top20.some((e) => e.moleculeId === selectedMoleculeId)) return top20;
+    const picked = evaluations.find((e) => e.moleculeId === selectedMoleculeId);
+    return picked ? [...top20, picked] : top20;
+  }, [evaluations, selectedMoleculeId]);
+
   const assessments = useMemo<HumanDoseAssessment[]>(() => {
-    return evaluations.map((ev) => {
+    return scopedEvaluations.map((ev) => {
       const wet = wetLabMeasurements.find((m) => m.moleculeId === ev.moleculeId) ?? null;
       return computeHumanDoseAndTi(ev, target, wet);
     });
-  }, [evaluations, target, wetLabMeasurements]);
+  }, [scopedEvaluations, target, wetLabMeasurements]);
 
   const active = useMemo(() => {
     return assessments.find((a) => a.moleculeId === selectedMoleculeId) ?? assessments[0] ?? null;
@@ -248,9 +256,9 @@ export const HumanDoseCard: React.FC<HumanDoseCardProps> = ({
         </div>
 
         {/* Right: Batch Translation Comparison Table */}
-        <div className="lg:col-span-7 overflow-x-auto border border-slate-200 rounded-lg">
+        <div className="lg:col-span-7 overflow-x-auto max-h-[380px] overflow-y-auto border border-slate-200 rounded-lg">
           <table className="w-full text-left border-collapse text-xs">
-            <thead>
+            <thead className="sticky top-0 z-10">
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500">
                 <th className="py-2 px-3">{copy.matrixHeaderMol}</th>
                 <th className="py-2 px-3 text-right">{copy.matrixHeaderQd}</th>

@@ -17,6 +17,7 @@ interface TopBarProps {
   onOpenCommandPalette: () => void;
   isRunning: boolean;
   user: User | null;
+  guestLabel?: string;
   onSignInGoogle: () => Promise<void>;
   savedRunCount: number;
 }
@@ -28,6 +29,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenCommandPalette,
   isRunning,
   user,
+  guestLabel,
   onSignInGoogle,
   savedRunCount,
 }) => {
@@ -54,14 +56,14 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-slate-200">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-2.5 xl:gap-4">
+      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-2 xl:gap-4">
         {/* Zone 1: Single-line Brand Logo + Wordmark */}
         <button
           type="button"
           onClick={() => onSelectTab('workspace')}
-          className="inline-flex items-center gap-2 text-sm sm:text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 rounded"
+          className="inline-flex items-center gap-1.5 sm:gap-2 text-sm sm:text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 rounded"
         >
-          <BrandLogo size={26} className="shrink-0" />
+          <BrandLogo size={24} className="shrink-0" />
           <span>{t.brandName}</span>
         </button>
 
@@ -98,7 +100,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </nav>
 
         {/* Zone 3: Quick Jump + Login / Access Audit + Language Switch + Primary Action */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             data-testid="command-palette-trigger"
@@ -117,14 +119,14 @@ export const TopBar: React.FC<TopBarProps> = ({
               data-testid="nav-auth-btn"
               onClick={() => onSelectTab('auth')}
               title={v110.nav.accountCenter}
-              className={`inline-flex h-8 px-2.5 items-center gap-1.5 text-xs font-medium rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              className={`inline-flex h-8 px-2 sm:px-2.5 items-center gap-1.5 text-xs font-medium rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 activeTab === 'auth'
                   ? 'text-emerald-900 bg-emerald-100 border-emerald-400'
                   : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
               }`}
             >
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              <span className="max-w-[96px] truncate">
+              <span className="hidden sm:inline max-w-[96px] truncate">
                 {user.displayName || v110.nav.accountCenter}
               </span>
             </button>
@@ -134,14 +136,18 @@ export const TopBar: React.FC<TopBarProps> = ({
               data-testid="nav-auth-btn"
               onClick={() => onSelectTab('auth')}
               title={v110.nav.loginAndLogs}
-              className={`inline-flex h-8 px-2.5 items-center gap-1.5 text-xs font-medium rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              className={`inline-flex h-8 px-2 sm:px-2.5 items-center gap-1.5 text-xs font-medium rounded-md border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 activeTab === 'auth'
                   ? 'text-blue-800 bg-blue-50 border-blue-400'
-                  : 'text-slate-700 bg-white hover:bg-slate-50 border-slate-300'
+                  : guestLabel
+                    ? 'text-teal-800 bg-teal-50 hover:bg-teal-100 border-teal-200'
+                    : 'text-slate-700 bg-white hover:bg-slate-50 border-slate-300'
               }`}
             >
-              <LogIn className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-              <span className="hidden sm:inline">{v110.nav.loginAndLogs}</span>
+              <LogIn className={`w-3.5 h-3.5 shrink-0 ${guestLabel ? 'text-teal-700' : 'text-blue-700'}`} />
+              <span className="hidden sm:inline max-w-[110px] truncate">
+                {guestLabel || v110.nav.loginAndLogs}
+              </span>
             </button>
           )}
 
@@ -151,7 +157,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={cycleLocale}
             title={t.switchLangTitle}
             aria-label={`${t.switchLangTitle} (${meta.nativeName} -> ${nextMeta.nativeName})`}
-            className="h-8 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            className="h-8 px-2 sm:px-2.5 inline-flex items-center gap-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
           >
             <Globe className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <span>{meta.shortLabel}</span>
@@ -161,9 +167,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onQuickRun}
             disabled={isRunning}
-            className="h-8 px-3 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            className="h-8 px-2.5 sm:px-3 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
-            {isRunning ? t.topAction.running : t.topAction.runAgents}
+            <span className="sm:hidden">
+              {isRunning ? '...' : locale === 'en' ? 'Run' : '运行分析'}
+            </span>
+            <span className="hidden sm:inline">
+              {isRunning ? t.topAction.running : t.topAction.runAgents}
+            </span>
           </button>
         </div>
       </div>

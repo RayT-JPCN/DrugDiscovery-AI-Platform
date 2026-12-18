@@ -20,6 +20,8 @@ export interface BatchImportResult {
   truncatedCount: number;
 }
 
+export const MAX_WORKSPACE_CANDIDATES = 500;
+
 export const SAMPLE_BATCH_CSV = `Name,SMILES
 Aspirin,CC(=O)OC1=CC=CC=C1C(=O)O
 Caffeine,CN1C=NC2=C1C(=O)N(C(=O)N2C)C
@@ -66,7 +68,7 @@ function looksLikeHeader(cols: string[]): boolean {
 export function parseBatchSmilesInput(
   rawText: string,
   existingSmiles: string[],
-  maxTotal = 20
+  maxTotal = MAX_WORKSPACE_CANDIDATES
 ): BatchImportResult {
   const lines = rawText.split(/\r?\n/);
   const seen = new Set<string>(existingSmiles.map((s) => s.trim()));

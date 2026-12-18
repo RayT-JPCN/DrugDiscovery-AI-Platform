@@ -61,5 +61,30 @@
     border-color: #cbd5e1 !important;
     box-shadow: none !important;
   }
+
+  body.printing-dossier #root > *:not(.dossier-print-overlay) {
+    display: none !important;
+  }
+
+  body.printing-dossier .dossier-print-overlay {
+    position: static !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    display: block !important;
+  }
+
+  body.printing-dossier .dossier-print-container {
+    max-width: 100% !important;
+    max-height: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+
+  body.printing-dossier .dossier-print-sheet {
+    padding: 0 !important;
+    overflow: visible !important;
+  }
 }
 

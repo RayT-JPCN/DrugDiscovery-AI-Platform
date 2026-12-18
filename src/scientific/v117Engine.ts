@@ -3,9 +3,11 @@ import { evaluateAndRankCandidates, predictEsolSolubility, predictTox21 } from '
 import { computeSafetyPharmacology } from './preclinicalEngine';
 import { computeHumanDoseAndTi } from './clinicalDoseAndSketcher';
 import { evaluateBcsAndFormulation } from './v115Engine';
+import { evaluateTargetMechanismProfile } from './targetMechanismEngine';
 import type { DockingSimulationResult } from './docking';
 import type {
   CandidateEvaluation,
+  CandidateInputItem,
   MolecularGraph,
   ProteinTarget,
 } from './types';
@@ -1084,71 +1086,128 @@ const VHTS_DECORATORS: Array<{ suffix: string; tag: string }> = [
 ];
 
 /**
- * Deterministically builds a chemically valid 120-compound virtual screening library
+ * Deterministically builds a chemically valid 120–500 compound virtual screening library
  * spanning 6 distinct medicinal-chemistry scaffold families for instant vHTS benchmarking.
  */
 export function generateCuratedVhtsLibrary(size = 120): VhtsInputCompound[] {
-  const targetSize = clamp(Math.floor(size), 24, 240);
+  const targetSize = clamp(Math.floor(size), 24, 500);
   const items: VhtsInputCompound[] = [];
   let idx = 1;
 
-  const variants: Array<{ family: string; prefix: string; build: (dec: string) => string }> = [
+  const variants: Array<{ family: string; prefix: string; build: (dec: string, cap?: string) => string }> = [
     {
       family: 'Quinazoline Kinase Core',
       prefix: 'QNZ',
-      build: (dec) => (dec ? `c1cc(${dec})c2ncnc(Nc3ccccc3)c2c1` : 'c1ccc2ncnc(Nc3ccccc3)c2c1'),
+      build: (dec, cap = '') =>
+        dec
+          ? `c1cc(${dec})c2ncnc(Nc3ccc(${cap || 'H'})cc3)c2c1`.replace('([H])', '').replace('(H)', '')
+          : cap
+            ? `c1ccc2ncnc(Nc3ccc(${cap})cc3)c2c1`
+            : 'c1ccc2ncnc(Nc3ccccc3)c2c1',
     },
     {
       family: 'Pyrazolopyrimidine Core',
       prefix: 'PZP',
-      build: (dec) => (dec ? `c1cc(${dec})cc(c1)c2cn[nH]c3ncnc(N)c23` : 'c1ccccc1c2cn[nH]c3ncnc(N)c23'),
+      build: (dec, cap = '') =>
+        dec
+          ? cap
+            ? `c1cc(${dec})cc(c1)c2cn(${cap})c3ncnc(N)c23`
+            : `c1cc(${dec})cc(c1)c2cn[nH]c3ncnc(N)c23`
+          : cap
+            ? `c1ccccc1c2cn(${cap})c3ncnc(N)c23`
+            : 'c1ccccc1c2cn[nH]c3ncnc(N)c23',
     },
     {
       family: 'Indazole-Amide Core',
       prefix: 'IND',
-      build: (dec) => (dec ? `O=C(Nc1ccc2[nH]ncc2c1)c3ccc(${dec})cc3` : 'O=C(Nc1ccc2[nH]ncc2c1)c3ccccc3'),
+      build: (dec, cap = '') =>
+        dec
+          ? cap
+            ? `O=C(Nc1ccc2n(${cap})ncc2c1)c3ccc(${dec})cc3`
+            : `O=C(Nc1ccc2[nH]ncc2c1)c3ccc(${dec})cc3`
+          : cap
+            ? `O=C(Nc1ccc2n(${cap})ncc2c1)c3ccccc3`
+            : 'O=C(Nc1ccc2[nH]ncc2c1)c3ccccc3',
     },
     {
       family: 'Pyridyl-Sulfonamide Core',
       prefix: 'PSA',
-      build: (dec) => (dec ? `O=S(=O)(Nc1ccncc1)c2ccc(${dec})cc2` : 'O=S(=O)(Nc1ccncc1)c2ccccc2'),
+      build: (dec, cap = '') =>
+        dec
+          ? cap
+            ? `O=S(=O)(Nc1cc(${cap})ncc1)c2ccc(${dec})cc2`
+            : `O=S(=O)(Nc1ccncc1)c2ccc(${dec})cc2`
+          : cap
+            ? `O=S(=O)(Nc1cc(${cap})ncc1)c2ccccc2`
+            : 'O=S(=O)(Nc1ccncc1)c2ccccc2',
     },
     {
       family: 'Aminothiazole GKA Core',
       prefix: 'ATZ',
-      build: (dec) => (dec ? `O=C(Nc1nccs1)c2ccc(${dec})cc2` : 'O=C(Nc1nccs1)c2ccccc2'),
+      build: (dec, cap = '') =>
+        dec
+          ? cap
+            ? `O=C(Nc1nc(${cap})cs1)c2ccc(${dec})cc2`
+            : `O=C(Nc1nccs1)c2ccc(${dec})cc2`
+          : cap
+            ? `O=C(Nc1nc(${cap})cs1)c2ccccc2`
+            : 'O=C(Nc1nccs1)c2ccccc2',
     },
     {
       family: 'Piperazinyl-Benzamide Core',
       prefix: 'PBZ',
-      build: (dec) => (dec ? `O=C(c1ccc(${dec})cc1)N2CCN(C)CC2` : 'O=C(c1ccccc1)N2CCN(C)CC2'),
+      build: (dec, cap = '') =>
+        dec
+          ? `O=C(c1ccc(${dec})cc1)N2CCN(${cap || 'C'})CC2`
+          : `O=C(c1ccccc1)N2CCN(${cap || 'C'})CC2`,
     },
   ];
 
+  const capPasses: Array<{ cap: string; capTag: string }> = [
+    { cap: '', capTag: '' },
+    { cap: 'C', capTag: 'N-Me' },
+    { cap: 'CCO', capTag: 'Hydroxyethyl' },
+    { cap: 'CC', capTag: 'Ethyl' },
+    { cap: 'COC', capTag: 'Methoxymethyl' },
+  ];
+
   // Add a few deliberately lipophilic / toxic / out-of-Ro5 compounds so the funnel visibly filters realistic attrition
-  for (let d = 0; d < VHTS_DECORATORS.length && items.length < targetSize; d++) {
-    const dec = VHTS_DECORATORS[d];
-    for (let v = 0; v < variants.length && items.length < targetSize; v++) {
-      const tmpl = variants[v];
-      let sm = tmpl.build(dec.suffix);
-      if (d === 19 && v % 2 === 0) {
-        // Oversized hydrophobic outlier for Ro5 filter demonstration
-        sm = `CCCCCCCc1ccc(cc1)C(=O)Nc2ccc(cc2)c3ccc(cc3)C(=O)Nc4ccccc4`;
-      } else if (d === 18 && v === 0) {
-        // Michael acceptor + nitro alert for PAINS/Tox filter demonstration
-        sm = `C=CC(=O)Nc1ccc([N+](=O)[O-])cc1`;
+  for (let p = 0; p < capPasses.length && items.length < targetSize; p++) {
+    const { cap, capTag } = capPasses[p];
+    for (let d = 0; d < VHTS_DECORATORS.length && items.length < targetSize; d++) {
+      const dec = VHTS_DECORATORS[d];
+      for (let v = 0; v < variants.length && items.length < targetSize; v++) {
+        const tmpl = variants[v];
+        let sm = tmpl.build(dec.suffix, cap);
+        if (d === 19 && v % 2 === 0) {
+          // Oversized hydrophobic outlier for Ro5 filter demonstration
+          sm =
+            p === 0
+              ? 'CCCCCCCc1ccc(cc1)C(=O)Nc2ccc(cc2)c3ccc(cc3)C(=O)Nc4ccccc4'
+              : `CCCC${'C'.repeat(p)}c1ccc(cc1)C(=O)Nc2ccc(cc2)c3ccc(cc3)C(=O)Nc4ccccc4`;
+        } else if (d === 18 && v === 0) {
+          // Michael acceptor + nitro alert for PAINS/Tox filter demonstration
+          sm =
+            p === 0
+              ? 'C=CC(=O)Nc1ccc([N+](=O)[O-])cc1'
+              : `C=CC(=O)Nc1ccc([N+](=O)[O-])c(${'C'.repeat(p)})c1`;
+        }
+        items.push({
+          id: `VHTS-${String(idx).padStart(3, '0')}`,
+          name: `${tmpl.prefix}-${String(idx).padStart(3, '0')} (${capTag ? `${capTag}-${dec.tag}` : dec.tag})`,
+          smiles: sm,
+          scaffoldFamily: tmpl.family,
+        });
+        idx++;
       }
-      items.push({
-        id: `VHTS-${String(idx).padStart(3, '0')}`,
-        name: `${tmpl.prefix}-${String(idx).padStart(3, '0')} (${dec.tag})`,
-        smiles: sm,
-        scaffoldFamily: tmpl.family,
-      });
-      idx++;
     }
   }
 
   return items;
+}
+
+export function formatVhtsLibraryAsSmilesText(compounds: VhtsInputCompound[]): string {
+  return compounds.map((c) => `${c.smiles},${c.name}`).join('\n');
 }
 
 function inferScaffoldCluster(smiles: string, provided?: string): string {
@@ -1162,19 +1221,32 @@ function inferScaffoldCluster(smiles: string, provided?: string): string {
 }
 
 export function parseCustomVhtsText(rawText: string): VhtsInputCompound[] {
-  const lines = rawText
+  const rawLines = rawText
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith('#'))
-    .slice(0, 300);
+    .filter((l) => l.length > 0 && !l.startsWith('#'));
 
   const out: VhtsInputCompound[] = [];
-  lines.forEach((line, i) => {
-    const parts = line.split(/[,\t;]+|\s+/).filter(Boolean);
-    if (parts.length === 0) return;
-    // Accept either "SMILES,Name" or "Name,SMILES" or bare "SMILES"
+  for (let i = 0; i < rawLines.length && out.length < 500; i++) {
+    const line = rawLines[i];
+    // Preserve spaces inside molecule names when comma/tab/semicolon delimited
+    const hasStructuredDelim = /[,\t;]/.test(line);
+    const parts = (hasStructuredDelim ? line.split(/[,\t;]+/) : line.split(/\s+/))
+      .map((p) => p.trim().replace(/^["']|["']$/g, ''))
+      .filter(Boolean);
+    if (parts.length === 0) continue;
+
+    // Skip CSV/TSV header lines (e.g. "smiles,name" or "id,smiles")
+    if (
+      i === 0 &&
+      parts.every((p) => /^(smiles|canonical_smiles|structure|name|compound|compound_id|mol_id|id)$/i.test(p))
+    ) {
+      continue;
+    }
+
+    // Accept "SMILES,Name" or "Name,SMILES" or "ID,Name,SMILES" or bare "SMILES"
     let smiles = parts[0];
-    let name = parts[1] ?? `LIB-${String(i + 1).padStart(3, '0')}`;
+    let name = parts[1] ?? `LIB-${String(out.length + 1).padStart(3, '0')}`;
     if (parts.length >= 2) {
       const checkFirst = analyzeMolecule(parts[0]);
       if (!checkFirst.success) {
@@ -1182,15 +1254,18 @@ export function parseCustomVhtsText(rawText: string): VhtsInputCompound[] {
         if (checkSecond.success) {
           name = parts[0];
           smiles = parts[1];
+        } else if (parts.length >= 3 && analyzeMolecule(parts[2]).success) {
+          name = parts[1] || parts[0];
+          smiles = parts[2];
         }
       }
     }
     out.push({
-      id: `LIB-${String(i + 1).padStart(3, '0')}`,
+      id: `LIB-${String(out.length + 1).padStart(3, '0')}`,
       name: name.slice(0, 48),
       smiles: smiles.slice(0, 260),
     });
-  });
+  }
   return out;
 }
 
@@ -1209,7 +1284,7 @@ export function runVirtualHtsFunnel(
   const minMpoScore = options?.minMpoScore ?? 58;
   const maxToxPct = options?.maxToxPct ?? 45;
 
-  const capped = compounds.slice(0, 300);
+  const capped = compounds.slice(0, 500);
   const totalInputCount = capped.length;
 
   // Stage 1: Valid Chemical Structure & Canonical Deduplication
@@ -1250,19 +1325,31 @@ export function runVirtualHtsFunnel(
       parsed.descriptors.tpsa <= 140;
     const hasPainsAlert = tox.structuralAlerts.length > 0;
 
-    // Fast deterministic MPO score aligned with evaluateAndRankCandidates
+    // Fast deterministic MPO score aligned with evaluateAndRankCandidates + target MoA profile
     const solNorm = clamp(((esol.logS + 7.5) / 7.5) * 100, 5, 100);
     const safNorm = clamp((1 - tox.overallRiskScore) * 100, 5, 100);
     const qedNorm = clamp(parsed.descriptors.qedEstimate * 100, 5, 100);
     const lipPenalty = parsed.descriptors.lipinski.violations * 8;
     const scaffoldBonus =
       (/egfr|kras|braf|wee1/i.test(target.symbol) && /ncnc|\[nH\]n/i.test(parsed.descriptors.canonicalSmiles)) ||
-      (/gck|pparg/i.test(target.symbol) && /nccs|S\(=O\)/i.test(parsed.descriptors.canonicalSmiles))
+      (/gck|pparg/i.test(target.symbol) && /nccs|c1n[nH]?cc1|C\(=O\)O/i.test(parsed.descriptors.canonicalSmiles))
         ? targetBias
         : 0;
-
+    const physMpo = clamp(
+      solNorm * 0.25 + safNorm * 0.35 + qedNorm * 0.35 + scaffoldBonus - lipPenalty + 6,
+      10,
+      96
+    );
+    const moaProfile = evaluateTargetMechanismProfile(
+      parsed.descriptors,
+      parsed.descriptors.canonicalSmiles,
+      target,
+      item.name
+    );
     const mpoScore = round(
-      clamp(solNorm * 0.25 + safNorm * 0.35 + qedNorm * 0.35 + scaffoldBonus - lipPenalty + 6, 10, 96),
+      moaProfile.mechanismAxisKey !== 'GENERAL_MOA_FITNESS'
+        ? clamp(physMpo * 0.65 + moaProfile.moaScore * 0.35 - moaProfile.safetyVetoPenalty * 0.7, 10, 96)
+        : physMpo,
       1
     );
 
@@ -1373,7 +1460,7 @@ export function runVirtualHtsFunnel(
       label: 'Valid SMILES & Dedup',
       remainingCount: validItems.length,
       passRatePct: pct(validItems.length),
-      criterion: `Canonicalized unique structures (≤300)`,
+      criterion: `Canonicalized unique structures (≤500)`,
     },
     {
       stageIndex: 2,
@@ -1417,4 +1504,49 @@ export function runVirtualHtsFunnel(
     points,
     topClusterHits: finalHits,
   };
+}
+
+/**
+ * Selects up to `maxHits` (1..500) scaffold-diverse screened hits from a vHTS result
+ * for direct synchronization into the Workspace candidate batch & multi-agent pipeline.
+ * Falls back gracefully to highest-MPO valid molecules if strict funnel gates pass fewer hits.
+ */
+export function selectVhtsWorkspaceSyncHits(
+  result: VhtsScreeningResult,
+  maxHits = 12
+): CandidateInputItem[] {
+  const limit = clamp(Math.floor(maxHits), 1, 500);
+  const picked: CandidateInputItem[] = [];
+  const seenSmiles = new Set<string>();
+
+  const tryPush = (pt: VhtsChemicalSpacePoint) => {
+    if (picked.length >= limit) return;
+    if (seenSmiles.has(pt.smiles)) return;
+    seenSmiles.add(pt.smiles);
+    picked.push({
+      id: pt.id,
+      name: pt.name,
+      smiles: pt.smiles,
+    });
+  };
+
+  for (const hit of result.topClusterHits) {
+    tryPush(hit);
+  }
+  if (picked.length < limit) {
+    const passingSorted = result.points
+      .filter((p) => p.passedAllGates)
+      .sort((a, b) => b.mpoScore - a.mpoScore);
+    for (const pt of passingSorted) {
+      tryPush(pt);
+    }
+  }
+  if (picked.length < limit) {
+    const allSorted = [...result.points].sort((a, b) => b.mpoScore - a.mpoScore);
+    for (const pt of allSorted) {
+      tryPush(pt);
+    }
+  }
+
+  return picked;
 }

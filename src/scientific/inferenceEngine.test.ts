@@ -55,7 +55,7 @@ test('computeScoreAttribution satisfies exact SHAP efficiency (baseline + sum(fa
       Math.abs(reconstructed - ev.compositeScore) <= 0.11,
       `Attribution sum ${reconstructed} should match compositeScore ${ev.compositeScore}`
     );
-    assert.equal(attr.factors.length, 6);
+    assert.equal(attr.factors.length, ev.mechanismProfile ? 7 : 6);
   }
 });
 

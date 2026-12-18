@@ -181,10 +181,19 @@ export const EsolSolubilityChart: React.FC<EsolSolubilityChartProps> = ({
   onSelect,
 }) => {
   const { locale, t } = useI18n();
+  const [showAll, setShowAll] = React.useState(false);
   const minLogS = -8;
   const maxLogS = 0;
   const toPct = (val: number) =>
     Math.max(2, Math.min(98, ((val - minLogS) / (maxLogS - minLogS)) * 100));
+
+  const visibleEvals = React.useMemo(() => {
+    if (showAll || evaluations.length <= 50) return evaluations;
+    const top50 = evaluations.slice(0, 50);
+    if (top50.some((e) => e.moleculeId === selectedId)) return top50;
+    const active = evaluations.find((e) => e.moleculeId === selectedId);
+    return active ? [...top50, active] : top50;
+  }, [evaluations, selectedId, showAll]);
 
   return (
     <div className="space-y-3">
@@ -196,8 +205,8 @@ export const EsolSolubilityChart: React.FC<EsolSolubilityChartProps> = ({
         <span>0.0 mol/L</span>
       </div>
 
-      <div className="space-y-2.5">
-        {evaluations.map((ev) => {
+      <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+        {visibleEvals.map((ev) => {
           const centerPct = toPct(ev.esol.logS);
           const lowPct = toPct(ev.esol.logS - ev.esol.uncertainty);
           const highPct = toPct(ev.esol.logS + ev.esol.uncertainty);
@@ -246,6 +255,31 @@ export const EsolSolubilityChart: React.FC<EsolSolubilityChartProps> = ({
           );
         })}
       </div>
+
+      {evaluations.length > 50 && (
+        <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+          <span className="font-mono tabular-nums">
+            {showAll ? evaluations.length : Math.min(50, evaluations.length)} / {evaluations.length}
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowAll((v) => !v)}
+            className="text-blue-700 hover:underline font-medium cursor-pointer"
+          >
+            {showAll
+              ? locale === 'ja'
+                ? '上位 50 件のみ表示'
+                : locale === 'en'
+                  ? 'Show Top 50 only'
+                  : '仅显示前 50 条'
+              : locale === 'ja'
+                ? `全 ${evaluations.length} 件を表示`
+                : locale === 'en'
+                  ? `Show all ${evaluations.length}`
+                  : `展开全部 ${evaluations.length} 条`}
+          </button>
+        </div>
+      )}
     </div>
   );
 };

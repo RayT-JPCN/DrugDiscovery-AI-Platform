@@ -60,7 +60,8 @@ export type AttributionFactorId =
   | 'drug_likeness'
   | 'oral_admet'
   | 'applicability_domain'
-  | 'complex_iptm';
+  | 'complex_iptm'
+  | 'target_moa';
 
 export interface ScoreAttributionItem {
   factorId: AttributionFactorId;
@@ -349,6 +350,19 @@ export function computeScoreAttribution(
       detailValue: `ipTM ${complexInference.ipTm.toFixed(2)}`,
     },
   ];
+
+  if (evaluation.mechanismProfile) {
+    const moa = evaluation.mechanismProfile;
+    const moaDetail = moa.gckKinetics
+      ? `GDI ${moa.gckKinetics.glucoseDependenceIndex} · S0.5 ${moa.gckKinetics.s05Mm} mM`
+      : `MoA ${moa.moaScore}/100`;
+    rawContribs.push({
+      factorId: 'target_moa',
+      rawDelta: (moa.moaScore - 55) * 0.42 - moa.safetyVetoPenalty,
+      normalizedValue: moa.moaScore,
+      detailValue: moaDetail,
+    });
+  }
 
   // Calibrate additively so sum(baseline + contributions) === compositeScore exactly (SHAP efficiency property)
   const rawSum = rawContribs.reduce((acc, c) => acc + c.rawDelta, 0);

@@ -97,6 +97,7 @@ export const V15_TRANSLATIONS: Record<Locale, V15TranslationSet> = {
         oral_admet: '口服 ADMET / Veber',
         applicability_domain: '化学空间适用域',
         complex_iptm: 'AF3 界面 ipTM',
+        target_moa: '靶点机制药效 (MoA / 葡萄糖依赖性)',
       },
       levers: {
         improve_solubility: {
@@ -178,6 +179,7 @@ export const V15_TRANSLATIONS: Record<Locale, V15TranslationSet> = {
         oral_admet: '経口 ADMET / Veber',
         applicability_domain: '適用領域 (AD)',
         complex_iptm: 'AF3 界面 ipTM',
+        target_moa: '標的メカニズム薬効 (MoA / グルコース依存性)',
       },
       levers: {
         improve_solubility: {
@@ -259,6 +261,7 @@ export const V15_TRANSLATIONS: Record<Locale, V15TranslationSet> = {
         oral_admet: 'Oral ADMET / Veber',
         applicability_domain: 'Applicability Domain',
         complex_iptm: 'AF3 Interface ipTM',
+        target_moa: 'Target Mechanism (MoA / Glucose-Dependence)',
       },
       levers: {
         improve_solubility: {

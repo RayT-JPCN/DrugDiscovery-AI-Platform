@@ -6,10 +6,16 @@ import {
   BarChart3,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Cloud,
+  Database,
   Download,
+  Eye,
   FileJson,
+  FileSpreadsheet,
+  Folder,
   Globe,
   KeyRound,
   LogIn,
@@ -21,6 +27,8 @@ import {
   Shield,
   ShieldCheck,
   SlidersHorizontal,
+  Star,
+  Trash2,
   Upload,
   UserCheck,
   Users,
@@ -47,6 +55,20 @@ import {
   listCloudUserProfiles,
   type CloudUserProfile,
 } from '../scientific/accessService';
+import {
+  bulkDeleteAdminServerRuns,
+  deleteCloudResearchRun,
+  fetchAdminServerDatabase,
+  listAllCloudResearchRunsForAdmin,
+  type SavedResearchRun,
+} from '../scientific/historyService';
+import { listAllCloudPipelineCandidatesForAdmin } from '../scientific/pipelineService';
+import {
+  buildAdminGovernanceCsv,
+  computeAdminUserStats,
+  mergeSavedResearchRuns,
+} from '../scientific/persistenceUtils';
+import type { ProgramPipelineCandidate } from '../scientific/v115Engine';
 import { computeAccessAnalytics } from '../scientific/clinicalDoseAndSketcher';
 import {
   buildAuditSnapshotJson,
@@ -60,11 +82,12 @@ interface AuthAndAuditViewProps {
   visitorInfo: WhoAmIResponse | null;
   sessionId: string;
   guestLabel: string;
-  initialSubTab?: 'login' | 'logs';
+  initialSubTab?: 'login' | 'logs' | 'database';
   onSignInGoogle: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onSaveGuestLabel: (label: string) => void;
   onGoToWorkspace: () => void;
+  onInspectSavedRun?: (run: SavedResearchRun) => void;
 }
 
 function formatLocalTimestamp(iso: string, locale: Locale): string {
@@ -94,11 +117,12 @@ export const AuthAndAuditView: React.FC<AuthAndAuditViewProps> = ({
   onSignOut,
   onSaveGuestLabel,
   onGoToWorkspace,
+  onInspectSavedRun,
 }) => {
   const copy = V110_COPY[locale];
   const analyticsCopy = V111_COPY[locale].auditAnalytics;
   const auditOpsCopy = V112_COPY[locale].auditOps;
-  const [subTab, setSubTab] = useState<'login' | 'logs'>(initialSubTab);
+  const [subTab, setSubTab] = useState<'login' | 'logs' | 'database'>(initialSubTab);
   const [guestDraft, setGuestDraft] = useState(guestLabel);
   const [guestSavedMsg, setGuestSavedMsg] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
@@ -126,6 +150,19 @@ export const AuthAndAuditView: React.FC<AuthAndAuditViewProps> = ({
   const [dateTo, setDateTo] = useState('');
   const [userProfiles, setUserProfiles] = useState<CloudUserProfile[]>([]);
 
+  // Admin-only Global Database Explorer state (kandodotang@gmail.com)
+  const [adminResearchRuns, setAdminResearchRuns] = useState<SavedResearchRun[]>([]);
+  const [adminPipelineItems, setAdminPipelineItems] = useState<ProgramPipelineCandidate[]>([]);
+  const [adminDbSearch, setAdminDbSearch] = useState('');
+  const [adminDbSourceFilter, setAdminDbSourceFilter] = useState<'ALL' | 'cloud' | 'server'>('ALL');
+  const [adminDbTargetFilter, setAdminDbTargetFilter] = useState<string>('ALL');
+  const [adminDbDateFrom, setAdminDbDateFrom] = useState('');
+  const [adminDbDateTo, setAdminDbDateTo] = useState('');
+  const [selectedAdminRunIds, setSelectedAdminRunIds] = useState<Set<string>>(() => new Set());
+  const [isBulkDeletingAdminRuns, setIsBulkDeletingAdminRuns] = useState(false);
+  const [adminBulkFeedback, setAdminBulkFeedback] = useState<string | null>(null);
+  const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
+
   const isAdmin = Boolean(
     user?.emailVerified &&
       (isPlatformAdminEmail(user.email) || userProfile?.role === 'admin')
@@ -135,11 +172,17 @@ export const AuthAndAuditView: React.FC<AuthAndAuditViewProps> = ({
     setGuestDraft(guestLabel);
   }, [guestLabel]);
 
+  useEffect(() => {
+    if (!isAdmin && subTab === 'database') {
+      setSubTab('login');
+    }
+  }, [isAdmin, subTab]);
+
   const loadAccessLogs = useCallback(async () => {
     setIsLoadingLogs(true);
     try {
       const serverResp = await fetchServerAccessLogs(sessionId, user);
-      const serverEntries = serverResp?.logs ?? [];
+      let serverEntries = serverResp?.logs ?? [];
       if (serverResp) {
         setScope(serverResp.scope);
         setSiteTotals(serverResp.siteTotals);
@@ -158,17 +201,28 @@ export const AuthAndAuditView: React.FC<AuthAndAuditViewProps> = ({
         }
 
         if (effectiveAdmin) {
-          try {
-            const profiles = await listCloudUserProfiles(user, true);
-            setUserProfiles(profiles);
-          } catch {
-            setUserProfiles([]);
+          const [profiles, cloudRuns, cloudPipeline, serverAdminDb] = await Promise.all([
+            listCloudUserProfiles(user, true).catch(() => []),
+            listAllCloudResearchRunsForAdmin(user).catch(() => []),
+            listAllCloudPipelineCandidatesForAdmin(user).catch(() => []),
+            fetchAdminServerDatabase(user).catch(() => null),
+          ]);
+          setUserProfiles(profiles);
+          setAdminPipelineItems(cloudPipeline);
+          const serverRuns = serverAdminDb?.workspaceRuns ?? [];
+          setAdminResearchRuns(mergeSavedResearchRuns(cloudRuns, serverRuns, 200));
+          if (serverAdminDb?.accessLogs?.length) {
+            serverEntries = mergeAndDedupeAccessLogs(serverEntries, serverAdminDb.accessLogs);
           }
         } else {
           setUserProfiles([]);
+          setAdminResearchRuns([]);
+          setAdminPipelineItems([]);
         }
       } else {
         setUserProfiles([]);
+        setAdminResearchRuns([]);
+        setAdminPipelineItems([]);
       }
 
       setCloudSynced(didCloudSync);
@@ -182,12 +236,174 @@ export const AuthAndAuditView: React.FC<AuthAndAuditViewProps> = ({
     void loadAccessLogs();
   }, [loadAccessLogs, subTab]);
 
+  const adminAvailableTargets = useMemo(() => {
+    const set = new Set<string>();
+    for (const run of adminResearchRuns) {
+      if (run.targetSymbol) set.add(run.targetSymbol);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [adminResearchRuns]);
+
+  const adminPerUserStats = useMemo(
+    () => computeAdminUserStats(adminResearchRuns),
+    [adminResearchRuns]
+  );
+
+  const adminTotalMolecules = useMemo(
+    () => adminResearchRuns.reduce((sum, r) => sum + r.candidateCount, 0),
+    [adminResearchRuns]
+  );
+
+  const filteredAdminRuns = useMemo(() => {
+    const q = adminDbSearch.trim().toLowerCase();
+    const fromMs = adminDbDateFrom ? Date.parse(`${adminDbDateFrom}T00:00:00.000Z`) : null;
+    const toMs = adminDbDateTo ? Date.parse(`${adminDbDateTo}T23:59:59.999Z`) : null;
+
+    return adminResearchRuns.filter((run) => {
+      if (adminDbSourceFilter !== 'ALL' && run.source !== adminDbSourceFilter) return false;
+      if (adminDbTargetFilter !== 'ALL' && run.targetSymbol !== adminDbTargetFilter) return false;
+      if (fromMs !== null || toMs !== null) {
+        const ts = Date.parse(run.updatedAtIso || run.createdAtIso);
+        if (Number.isFinite(ts)) {
+          if (fromMs !== null && ts < fromMs) return false;
+          if (toMs !== null && ts > toMs) return false;
+        }
+      }
+      if (!q) return true;
+      return (
+        (run.ownerDisplayName ?? '').toLowerCase().includes(q) ||
+        (run.ownerEmail ?? '').toLowerCase().includes(q) ||
+        run.ownerId.toLowerCase().includes(q) ||
+        run.targetSymbol.toLowerCase().includes(q) ||
+        run.researchId.toLowerCase().includes(q) ||
+        run.topCandidateName.toLowerCase().includes(q) ||
+        run.researchGoal.toLowerCase().includes(q) ||
+        (run.projectFolder ?? '').toLowerCase().includes(q) ||
+        run.candidates.some(
+          (c) => c.name.toLowerCase().includes(q) || c.smiles.toLowerCase().includes(q)
+        )
+      );
+    });
+  }, [
+    adminResearchRuns,
+    adminDbSearch,
+    adminDbSourceFilter,
+    adminDbTargetFilter,
+    adminDbDateFrom,
+    adminDbDateTo,
+  ]);
+
   const mergedLogs = useMemo(
     () => mergeAndDedupeAccessLogs(logs, snapshotLogs),
     [logs, snapshotLogs]
   );
 
   const visibleStats = useMemo(() => computeAccessLogStats(mergedLogs), [mergedLogs]);
+
+  const handleExportFullAdminDb = () => {
+    if (!isAdmin) return;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      exportedBy: user?.email ?? 'kandodotang@gmail.com',
+      totals: {
+        accessLogs: mergedLogs.length,
+        researchRuns: adminResearchRuns.length,
+        totalMolecules: adminTotalMolecules,
+        users: userProfiles.length,
+        pipelineCandidates: adminPipelineItems.length,
+      },
+      perUserStats: adminPerUserStats,
+      accessLogs: mergedLogs,
+      researchRuns: adminResearchRuns,
+      users: userProfiles,
+      pipelineCandidates: adminPipelineItems,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `admin-full-database-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportAdminGovernanceCsv = () => {
+    if (!isAdmin) return;
+    const csv = buildAdminGovernanceCsv(filteredAdminRuns);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `admin-governance-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const toggleSelectAdminRun = (runId: string) => {
+    setSelectedAdminRunIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(runId)) next.delete(runId);
+      else next.add(runId);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFilteredAdminRuns = () => {
+    const filteredIds = filteredAdminRuns.map((r) => r.id);
+    const allSelected =
+      filteredIds.length > 0 && filteredIds.every((id) => selectedAdminRunIds.has(id));
+    setSelectedAdminRunIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        filteredIds.forEach((id) => next.delete(id));
+      } else {
+        filteredIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
+
+  const handleBulkDeleteAdminRuns = async () => {
+    if (!isAdmin || selectedAdminRunIds.size === 0 || isBulkDeletingAdminRuns) return;
+    setIsBulkDeletingAdminRuns(true);
+    setAdminBulkFeedback(null);
+    try {
+      const selectedRuns = adminResearchRuns.filter((r) => selectedAdminRunIds.has(r.id));
+      const serverIds = selectedRuns.filter((r) => r.source === 'server').map((r) => r.id);
+      const cloudIds = selectedRuns.filter((r) => r.source === 'cloud').map((r) => r.id);
+
+      let deletedCount = 0;
+      if (serverIds.length > 0 && user) {
+        const serverRes = await bulkDeleteAdminServerRuns(serverIds, user).catch(() => null);
+        deletedCount += serverRes?.deletedCount ?? 0;
+      }
+      if (cloudIds.length > 0) {
+        const results = await Promise.all(
+          cloudIds.map((id) =>
+            deleteCloudResearchRun(id)
+              .then(() => 1)
+              .catch(() => 0)
+          )
+        );
+        deletedCount += results.reduce((sum, n) => sum + n, 0);
+      }
+
+      const removedSet = new Set(selectedRuns.map((r) => r.id));
+      setAdminResearchRuns((prev) => prev.filter((r) => !removedSet.has(r.id)));
+      setSelectedAdminRunIds(new Set());
+      setAdminBulkFeedback(
+        locale === 'en'
+          ? `Cleaned ${deletedCount || selectedRuns.length} run(s) from database.`
+          : locale === 'ja'
+            ? `${deletedCount || selectedRuns.length} 件の記録を削除しました。`
+            : `已从全库批量清理 ${deletedCount || selectedRuns.length} 条研究记录。`
+      );
+    } finally {
+      setIsBulkDeletingAdminRuns(false);
+    }
+  };
 
   const filteredLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -367,6 +583,34 @@ export const AuthAndAuditView: React.FC<AuthAndAuditViewProps> = ({
               {mergedLogs.length}
             </span>
           </button>
+          {isAdmin && (
+            <button
+              type="button"
+              data-testid="auth-subtab-admin-db"
+              onClick={() => setSubTab('database')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold transition-colors ${
+                subTab === 'database'
+                  ? 'bg-indigo-600 text-white shadow-xs border border-indigo-600'
+                  : 'text-indigo-700 hover:text-indigo-900'
+              }`}
+            >
+              <Database className="w-3.5 h-3.5" />
+              {locale === 'ja'
+                ? '管理者DB閲覧'
+                : locale === 'en'
+                  ? 'Admin Database'
+                  : '全库数据管理'}
+              <span
+                className={`ml-1 px-1.5 py-0.5 text-[10px] font-mono rounded border ${
+                  subTab === 'database'
+                    ? 'bg-indigo-500 text-white border-indigo-400'
+                    : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                }`}
+              >
+                {adminResearchRuns.length}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -544,6 +788,21 @@ export const AuthAndAuditView: React.FC<AuthAndAuditViewProps> = ({
                     <Activity className="w-3.5 h-3.5" />
                     {copy.login.viewMyLogsBtn}
                   </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      data-testid="open-admin-db-btn"
+                      onClick={() => setSubTab('database')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors"
+                    >
+                      <Database className="w-3.5 h-3.5" />
+                      {locale === 'ja'
+                        ? '全データベース内容を見る'
+                        : locale === 'en'
+                          ? 'Inspect All DB Contents'
+                          : '查看全库数据与访问记录'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     data-testid="account-signout-btn"
@@ -603,6 +862,16 @@ export const AuthAndAuditView: React.FC<AuthAndAuditViewProps> = ({
                       placeholder={copy.login.guestLabelPlaceholder}
                       className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-600"
                     />
+                    <p
+                      data-testid="username-restore-hint"
+                      className="text-[11px] text-slate-500 mt-1.5 leading-relaxed"
+                    >
+                      {locale === 'ja'
+                        ? '同じユーザー名で再アクセスすると、前回保存された標的・候補分子・計算結果が自動復元され、実行結果はデータベースへ自動保存されます。'
+                        : locale === 'en'
+                          ? 'Returning with the same username automatically restores your previously saved targets, candidates, and results; all runs auto-save to the database.'
+                          : '以相同用户名再次访问时，系统将自动恢复该用户名此前保存的研究靶点、候选分子与计算结果；所有运行结果均自动保存至数据库。'}
+                    </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2.5">
                     <button
@@ -645,7 +914,7 @@ export const AuthAndAuditView: React.FC<AuthAndAuditViewProps> = ({
             </div>
           </div>
         </div>
-      ) : (
+      ) : subTab === 'logs' ? (
         /* Visitor & IP Access Audit Dashboard */
         <div className="space-y-4">
           {/* 4 KPI Summary Cards */}
@@ -1270,6 +1539,551 @@ export const AuthAndAuditView: React.FC<AuthAndAuditViewProps> = ({
               </div>
             </div>
           )}
+        </div>
+      ) : null}
+
+      {/* Admin-Only Global Database Explorer (kandodotang@gmail.com) */}
+      {subTab === 'database' && isAdmin && (
+        <div data-testid="admin-database-explorer" className="space-y-4">
+          {/* Admin Banner & KPI Summary */}
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <Database className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
+              <div>
+                <div className="text-xs font-bold text-indigo-950">
+                  {locale === 'ja'
+                    ? 'プラットフォーム管理者 全データベース閲覧 (kandodotang@gmail.com)'
+                    : locale === 'en'
+                      ? 'Platform Administrator Global Database Console (kandodotang@gmail.com)'
+                      : '平台管理员全库数据控制台 (kandodotang@gmail.com)'}
+                </div>
+                <p className="text-[11px] text-indigo-900/80 mt-0.5">
+                  {locale === 'ja'
+                    ? 'Cloud Firestore とサーバー永続DBに保存された全ユーザーの研究記録・パイプライン候補・登録ユーザー・アクセスログを横断閲覧できます。'
+                    : locale === 'en'
+                      ? 'Unified read access across Cloud Firestore and persistent server storage for all researcher runs, pipeline candidates, registered accounts, and access logs.'
+                      : '统一查看 Cloud Firestore 与服务端持久化数据库中的所有用户研究记录、管线候选、注册账号与全站访问日志，支持一键载入复查。'}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="admin-db-refresh-btn"
+                onClick={() => void loadAccessLogs()}
+                disabled={isLoadingLogs}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-white hover:bg-indigo-50 text-xs font-semibold text-indigo-900 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingLogs ? 'animate-spin' : ''}`} />
+                {copy.audit.refreshBtn}
+              </button>
+              <button
+                type="button"
+                data-testid="admin-export-governance-csv-btn"
+                onClick={handleExportAdminGovernanceCsv}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-50 text-indigo-900 text-xs font-semibold cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                {locale === 'ja'
+                  ? '監査CSV出力'
+                  : locale === 'en'
+                    ? 'Governance Audit CSV'
+                    : '导出治理审计 CSV'}
+              </button>
+              <button
+                type="button"
+                data-testid="admin-db-export-btn"
+                onClick={handleExportFullAdminDb}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {locale === 'ja'
+                  ? '全DB JSON出力'
+                  : locale === 'en'
+                    ? 'Export Full DB JSON'
+                    : '导出全库 JSON'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <div className="text-xs text-slate-500">
+                {locale === 'en' ? 'Total Research Runs' : locale === 'ja' ? '総研究記録数' : '全库研究记录'}
+              </div>
+              <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                {adminResearchRuns.length}
+                <span className="text-xs font-mono font-normal text-slate-500 ml-1.5">
+                  ({adminTotalMolecules} mols)
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Cloud: {adminResearchRuns.filter((r) => r.source === 'cloud').length} · Server DB:{' '}
+                {adminResearchRuns.filter((r) => r.source === 'server').length}
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <div className="text-xs text-slate-500">
+                {locale === 'en' ? 'All Access Records' : locale === 'ja' ? '全アクセス記録' : '全站访问记录'}
+              </div>
+              <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                {mergedLogs.length}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                {visibleStats.uniqueIps} IPs · {visibleStats.uniqueSessions} sessions
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <div className="text-xs text-slate-500">
+                {locale === 'en' ? 'Registered Accounts' : locale === 'ja' ? '登録ユーザー' : '注册用户账号'}
+              </div>
+              <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                {userProfiles.length}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Firestore /users</div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <div className="text-xs text-slate-500">
+                {locale === 'en' ? 'Pipeline Candidates' : locale === 'ja' ? 'パイプライン候補' : '研发管线候选'}
+              </div>
+              <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                {adminPipelineItems.length}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Firestore /programCandidates</div>
+            </div>
+          </div>
+
+          {/* Per-User Molecule Throughput & Storage Governance Table */}
+          <div
+            data-testid="admin-per-user-stats-table"
+            className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-indigo-600" />
+                <span>
+                  {locale === 'en'
+                    ? 'Per-User Molecule Throughput & Storage Quota'
+                    : locale === 'ja'
+                      ? 'ユーザー別分子処理量・ストレージ統計'
+                      : '用户分子吞吐与存储占用统计'}
+                </span>
+              </div>
+              <span className="text-[11px] font-mono text-slate-500">
+                {adminPerUserStats.length} {locale === 'en' ? 'active owners' : '位活跃研究者'}
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600">
+                    <th className="py-2 px-4">{locale === 'en' ? 'User / Owner' : '用户 / 标识'}</th>
+                    <th className="py-2 px-4 text-right">{locale === 'en' ? 'Runs' : '运行次数'}</th>
+                    <th className="py-2 px-4 text-right">{locale === 'en' ? 'Total Mols' : '累计评估分子'}</th>
+                    <th className="py-2 px-4 text-right">{locale === 'en' ? 'Starred' : '星标记录'}</th>
+                    <th className="py-2 px-4 text-right">{locale === 'en' ? 'Est. Storage' : '估算占用'}</th>
+                    <th className="py-2 px-4">{locale === 'en' ? 'Last Active' : '最近活跃'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {adminPerUserStats.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-slate-500">
+                        {locale === 'en' ? 'No usage records yet.' : '暂无用户吞吐统计记录。'}
+                      </td>
+                    </tr>
+                  ) : (
+                    adminPerUserStats.map((stat) => (
+                      <tr key={stat.ownerKey} className="hover:bg-slate-50/80">
+                        <td className="py-2 px-4">
+                          <div className="font-semibold text-slate-900">{stat.displayName}</div>
+                          <div className="text-[11px] font-mono text-slate-500">
+                            {stat.email || stat.ownerKey}
+                          </div>
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono font-semibold tabular-nums text-slate-900">
+                          {stat.runCount}
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono font-semibold tabular-nums text-indigo-700">
+                          {stat.totalMolecules}
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono tabular-nums text-amber-700">
+                          {stat.starredCount}
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-700">
+                          {stat.estimatedStorageKb.toFixed(1)} KB
+                        </td>
+                        <td className="py-2 px-4 font-mono text-[11px] text-slate-600 tabular-nums">
+                          {formatLocalTimestamp(stat.lastActiveIso, locale)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* All Saved Research Runs Table */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="p-4 border-b border-slate-200 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                  <Database className="w-4 h-4 text-indigo-600" />
+                  <span>
+                    {locale === 'en'
+                      ? 'All Saved Research Runs (Firestore + Server DB)'
+                      : locale === 'ja'
+                        ? '全保存済み研究記録 (Firestore + サーバーDB)'
+                        : '全部研究运行记录 (Firestore 云端 + 服务端数据库)'}
+                  </span>
+                </div>
+
+                {selectedAdminRunIds.size > 0 && (
+                  <button
+                    type="button"
+                    data-testid="admin-bulk-delete-btn"
+                    disabled={isBulkDeletingAdminRuns}
+                    onClick={() => void handleBulkDeleteAdminRuns()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {locale === 'en'
+                        ? `Batch Clean Selected (${selectedAdminRunIds.size})`
+                        : locale === 'ja'
+                          ? `選択を一括削除 (${selectedAdminRunIds.size})`
+                          : `批量清理所选 (${selectedAdminRunIds.size})`}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[200px] flex-1 max-w-[300px]">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    data-testid="admin-db-search"
+                    value={adminDbSearch}
+                    onChange={(e) => setAdminDbSearch(e.target.value)}
+                    placeholder={
+                      locale === 'en'
+                        ? 'Search user, email, target, folder, SMILES...'
+                        : locale === 'ja'
+                          ? 'ユーザー・標的・フォルダ・SMILES 検索...'
+                          : '搜索用户名、邮箱、靶点、文件夹或 SMILES...'
+                    }
+                    className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400"
+                  />
+                </div>
+                <select
+                  data-testid="admin-db-target-filter"
+                  value={adminDbTargetFilter}
+                  onChange={(e) => setAdminDbTargetFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700"
+                >
+                  <option value="ALL">{locale === 'en' ? 'All Targets' : '全部靶点'}</option>
+                  {adminAvailableTargets.map((sym) => (
+                    <option key={sym} value={sym}>
+                      {sym}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={adminDbSourceFilter}
+                  onChange={(e) =>
+                    setAdminDbSourceFilter(e.target.value as 'ALL' | 'cloud' | 'server')
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700"
+                >
+                  <option value="ALL">All Sources</option>
+                  <option value="cloud">Cloud Firestore</option>
+                  <option value="server">Server DB</option>
+                </select>
+                <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-600">
+                  <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                  <input
+                    type="date"
+                    aria-label="Date from"
+                    value={adminDbDateFrom}
+                    onChange={(e) => setAdminDbDateFrom(e.target.value)}
+                    className="px-2 py-1 rounded border border-slate-300 bg-white text-xs text-slate-700"
+                  />
+                  <span>–</span>
+                  <input
+                    type="date"
+                    aria-label="Date to"
+                    value={adminDbDateTo}
+                    onChange={(e) => setAdminDbDateTo(e.target.value)}
+                    className="px-2 py-1 rounded border border-slate-300 bg-white text-xs text-slate-700"
+                  />
+                </div>
+              </div>
+
+              {adminBulkFeedback && (
+                <div
+                  role="status"
+                  className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-3 py-1.5"
+                >
+                  ● {adminBulkFeedback}
+                </div>
+              )}
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2.5 pl-4 pr-2 w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all filtered runs"
+                        checked={
+                          filteredAdminRuns.length > 0 &&
+                          filteredAdminRuns.every((r) => selectedAdminRunIds.has(r.id))
+                        }
+                        onChange={toggleSelectAllFilteredAdminRuns}
+                        className="rounded border-slate-300"
+                      />
+                    </th>
+                    <th className="py-2.5 px-3">{locale === 'en' ? 'Updated' : '更新时间'}</th>
+                    <th className="py-2.5 px-3">{locale === 'en' ? 'Owner / Username' : '所属用户'}</th>
+                    <th className="py-2.5 px-3">{locale === 'en' ? 'Target & Run' : '靶点 / 编号'}</th>
+                    <th className="py-2.5 px-3">{locale === 'en' ? 'Top Candidate' : '首选分子'}</th>
+                    <th className="py-2.5 px-3 text-right">{locale === 'en' ? 'Score' : '综合分'}</th>
+                    <th className="py-2.5 px-3">{locale === 'en' ? 'Storage' : '存储源'}</th>
+                    <th className="py-2.5 px-4 text-right">{locale === 'en' ? 'Actions' : '操作'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredAdminRuns.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-slate-500">
+                        {locale === 'en'
+                          ? 'No matching research runs in database.'
+                          : locale === 'ja'
+                            ? '一致する研究記録はありません。'
+                            : '数据库中暂无匹配的研究记录。'}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredAdminRuns.map((run) => {
+                      const isExpanded = expandedRunId === run.id;
+                      const isChecked = selectedAdminRunIds.has(run.id);
+                      const previewCandidates = run.candidates.slice(0, 30);
+                      return (
+                        <React.Fragment key={run.id}>
+                          <tr className="hover:bg-slate-50/80">
+                            <td className="py-2.5 pl-4 pr-2">
+                              <input
+                                type="checkbox"
+                                data-testid={`admin-run-checkbox-${run.id}`}
+                                aria-label={`Select run ${run.researchId}`}
+                                checked={isChecked}
+                                onChange={() => toggleSelectAdminRun(run.id)}
+                                className="rounded border-slate-300"
+                              />
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap font-mono text-[11px] text-slate-600 tabular-nums">
+                              {formatLocalTimestamp(run.updatedAtIso || run.createdAtIso, locale)}
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <div className="font-semibold text-slate-900">
+                                {run.ownerDisplayName || run.ownerEmail || run.ownerId}
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-500">
+                                {run.ownerEmail || run.ownerId}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <div className="flex items-center gap-1.5">
+                                {run.isStarred && (
+                                  <Star className="w-3 h-3 fill-amber-400 text-amber-500 shrink-0" />
+                                )}
+                                <span className="font-semibold text-slate-900">{run.targetSymbol}</span>
+                                {run.projectFolder && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] bg-slate-100 text-slate-700 border border-slate-200 rounded">
+                                    <Folder className="w-2.5 h-2.5 text-slate-500" />
+                                    {run.projectFolder}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-500">
+                                {run.researchId} · {run.candidateCount} mols
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="font-medium text-slate-900">{run.topCandidateName}</div>
+                              <div className="text-[11px] text-slate-500 line-clamp-1 max-w-[240px]">
+                                {run.reviewNote || run.researchGoal}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums text-slate-900">
+                              {run.topCandidateScore.toFixed(1)}
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                                  run.source === 'cloud'
+                                    ? 'bg-teal-50 text-teal-800 border-teal-200'
+                                    : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                }`}
+                              >
+                                {run.source === 'cloud' ? (
+                                  <Cloud className="w-3 h-3" />
+                                ) : (
+                                  <Server className="w-3 h-3" />
+                                )}
+                                {run.source === 'cloud' ? 'Firestore' : 'Server DB'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedRunId(isExpanded ? null : run.id)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 cursor-pointer"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronUp className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronDown className="w-3 h-3" />
+                                  )}
+                                  {locale === 'en' ? 'Details' : '详情'}
+                                </button>
+                                {onInspectSavedRun && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onInspectSavedRun(run)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                    {locale === 'en' ? 'Load' : '载入'}
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr className="bg-slate-50/70">
+                              <td colSpan={8} className="px-4 py-3 space-y-2 text-[11px]">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="font-semibold text-slate-700">
+                                    {locale === 'en' ? 'Candidates' : '候选分子'} ({run.candidates.length}):
+                                  </div>
+                                  {run.candidates.length > 30 && (
+                                    <span className="font-mono text-[10px] text-slate-500">
+                                      Showing first 30 of {run.candidates.length} (+{run.candidates.length - 30} more)
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                                  {previewCandidates.map((c) => (
+                                    <div
+                                      key={c.id}
+                                      className="bg-white border border-slate-200 rounded px-2.5 py-1.5 flex items-center justify-between gap-2"
+                                    >
+                                      <span className="font-medium text-slate-900 truncate">
+                                        {c.name}
+                                      </span>
+                                      <span className="font-mono text-[10px] text-slate-500 truncate max-w-[260px]">
+                                        {c.smiles}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                                {run.aiReport?.executiveSummary && (
+                                  <div className="bg-white border border-indigo-100 rounded p-2.5 text-slate-700">
+                                    <div className="font-semibold text-indigo-900 mb-1">
+                                      AI Report Summary ({run.aiReport.generatedByModel}):
+                                    </div>
+                                    <p className="leading-relaxed line-clamp-3">
+                                      {run.aiReport.executiveSummary}
+                                    </p>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* All Pipeline Candidates Table */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <div className="text-xs font-bold text-slate-900">
+                {locale === 'en'
+                  ? 'All Program Pipeline Candidates (Firestore /programCandidates)'
+                  : locale === 'ja'
+                    ? '全パイプライン候補 (Firestore /programCandidates)'
+                    : '全部管线候选分子 (Firestore /programCandidates)'}
+              </div>
+              <span className="text-[11px] font-mono text-slate-500">
+                {adminPipelineItems.length} records
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500">
+                    <th className="py-2 px-4">{locale === 'en' ? 'Program' : '项目 / 靶点'}</th>
+                    <th className="py-2 px-4">{locale === 'en' ? 'Molecule' : '分子'}</th>
+                    <th className="py-2 px-4">{locale === 'en' ? 'Stage / Gate' : '阶段 / 决策'}</th>
+                    <th className="py-2 px-4 text-right">MPO</th>
+                    <th className="py-2 px-4">{locale === 'en' ? 'Reviewer' : '提交者'}</th>
+                    <th className="py-2 px-4">{locale === 'en' ? 'Updated' : '更新时间'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {adminPipelineItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-slate-500">
+                        {locale === 'en'
+                          ? 'No cloud pipeline candidates yet.'
+                          : '暂无云端管线记录。'}
+                      </td>
+                    </tr>
+                  ) : (
+                    adminPipelineItems.map((item) => (
+                      <tr key={item.id} className="hover:bg-slate-50/80">
+                        <td className="py-2 px-4">
+                          <div className="font-semibold text-slate-900">{item.programName}</div>
+                          <div className="text-[11px] font-mono text-slate-500">
+                            {item.targetSymbol} · {item.bcsClass}
+                          </div>
+                        </td>
+                        <td className="py-2 px-4 font-medium text-slate-900">{item.moleculeName}</td>
+                        <td className="py-2 px-4 font-mono text-[11px]">
+                          {item.stage} / {item.decision}
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono font-semibold tabular-nums">
+                          {item.mpoScore.toFixed(1)}
+                        </td>
+                        <td className="py-2 px-4 font-mono text-[11px] text-slate-600">
+                          {item.reviewerEmail || item.ownerId}
+                        </td>
+                        <td className="py-2 px-4 font-mono text-[11px] text-slate-600 tabular-nums">
+                          {formatLocalTimestamp(item.updatedAtIso, locale)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
     </div>

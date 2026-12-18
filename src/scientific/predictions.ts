@@ -1,4 +1,5 @@
 import { analyzeMolecule, tanimotoSimilarity } from './smiles';
+import { evaluateTargetMechanismProfile } from './targetMechanismEngine';
 import type {
   AdmetProfile,
   CandidateEvaluation,
@@ -369,7 +370,7 @@ export function evaluateAndRankCandidates(
         d.keywords.some((k) => k.toLowerCase() === item.name.toLowerCase())
     );
 
-    // Transparent weighted composite prioritization score (0..100):
+    // Transparent weighted physicochemical baseline score (0..100):
     // 25% Solubility + 25% Safety (1 - Tox21) + 25% Drug-likeness (QED) + 15% Lipinski/Oral + 10% Domain confidence
     const domainScore =
       esol.applicabilityDomain === '域内 (高置信)'
@@ -377,7 +378,7 @@ export function evaluateAndRankCandidates(
         : esol.applicabilityDomain === '边界 (中置信)'
           ? 70
           : 42;
-    const compositeScore = Number(
+    const physChemScore = Number(
       (
         admet.radarMetrics.solubility * 0.25 +
         admet.radarMetrics.safety * 0.25 +
@@ -387,14 +388,31 @@ export function evaluateAndRankCandidates(
       ).toFixed(1)
     );
 
+    // Target-Specific Mechanism-of-Action (MoA) calibration (e.g., GCK glucose-dependence & hypoglycemia gate)
+    const mechanismProfile = evaluateTargetMechanismProfile(
+      analysis.descriptors,
+      analysis.descriptors.canonicalSmiles,
+      target,
+      item.name
+    );
+
+    const hasSpecializedMoa = mechanismProfile.mechanismAxisKey !== 'GENERAL_MOA_FITNESS';
+    const rawBlended = hasSpecializedMoa
+      ? physChemScore * 0.58 + mechanismProfile.moaScore * 0.42 - mechanismProfile.safetyVetoPenalty
+      : physChemScore * 0.85 + mechanismProfile.moaScore * 0.15;
+    const compositeScore = Number(Math.max(5, Math.min(99, rawBlended)).toFixed(1));
+
     const priorityTier: CandidateEvaluation['priorityTier'] =
-      compositeScore >= 68 && tox21.overallRiskLevel !== '高风险警戒'
-        ? '优先推进'
-        : compositeScore >= 52
-          ? '备选优化'
-          : '风险复核';
+      mechanismProfile.verdict === 'LIABILITY_VETO'
+        ? '风险复核'
+        : compositeScore >= 68 && tox21.overallRiskLevel !== '高风险警戒'
+          ? '优先推进'
+          : compositeScore >= 52
+            ? '备选优化'
+            : '风险复核';
 
     const rationaleParts: string[] = [];
+    rationaleParts.push(mechanismProfile.shortTag.zh);
     rationaleParts.push(`ESOL LogS ${esol.logS} (${esol.solubilityClass})`);
     rationaleParts.push(`Tox21 综合风险 ${(tox21.overallRiskScore * 100).toFixed(0)}% (${tox21.overallRiskLevel})`);
     rationaleParts.push(`Lipinski ${analysis.descriptors.lipinski.violations} 项违背`);
@@ -412,6 +430,8 @@ export function evaluateAndRankCandidates(
       tox21,
       admet,
       compositeScore,
+      physChemScore,
+      mechanismProfile,
       priorityTier,
       evidenceCount: molEvidence.length,
       rationaleSummary: rationaleParts.join(' · '),
