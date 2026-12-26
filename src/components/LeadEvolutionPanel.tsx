@@ -1,12 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
   GitBranch,
   Loader2,
+  RotateCcw,
+  ShieldAlert,
   Sparkles,
+  Square,
   TrendingUp,
+  Zap,
 } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { V114_COPY } from '../i18n/v114Translations';
@@ -14,11 +18,13 @@ import { V115_COPY } from '../i18n/v115Translations';
 import type { DiscoveryModality, DryLabCandidateSummary } from '../scientific/discoveryEngine';
 import type { ProteinTarget } from '../scientific/types';
 import {
+  buildDeterministicEvolutionFallback,
   diagnoseLeadBottlenecks,
   evaluateEvolutionTrajectory,
   type EvolutionCandidateInput,
   type MultiRoundEvolutionResult,
 } from '../scientific/v114Engine';
+import type { CircuitBreakerSnapshot } from '../scientific/v135Engine';
 
 interface LeadEvolutionPanelProps {
   target: ProteinTarget;
@@ -26,16 +32,29 @@ interface LeadEvolutionPanelProps {
   modality: DiscoveryModality;
   evolution: MultiRoundEvolutionResult | null;
   onEvolutionComplete: (result: MultiRoundEvolutionResult) => void;
-  onAdoptEvolvedLead: (name: string, smiles: string) => void;
+  onAdoptEvolvedLead: (name: string, smiles: string, round?: number) => void;
 }
 
+type EvolutionSourceMode =
+  | 'gemini-live'
+  | 'deterministic-fallback'
+  | 'timeout-fallback'
+  | 'circuit-open-fallback'
+  | 'client-safety-fallback';
+
 interface EvolveApiResponse {
-  sourceMode: 'gemini-live' | 'deterministic-fallback';
+  sourceMode: Exclude<EvolutionSourceMode, 'client-safety-fallback'>;
+  fallbackReason?: string | null;
   modelName?: string | null;
   aiNotice?: string | null;
+  cacheHit?: boolean;
+  elapsedMs?: number;
+  circuitBreaker?: CircuitBreakerSnapshot;
   rounds: EvolutionCandidateInput[];
   error?: string;
 }
+
+const CLIENT_HARD_TIMEOUT_MS = 24_000;
 
 export const LeadEvolutionPanel: React.FC<LeadEvolutionPanelProps> = ({
   target,
@@ -46,29 +65,117 @@ export const LeadEvolutionPanel: React.FC<LeadEvolutionPanelProps> = ({
   onAdoptEvolvedLead,
 }) => {
   const { locale } = useI18n();
+  const isEn = locale === 'en';
   const copy = V114_COPY[locale].evolution;
   const v115Sar = V115_COPY[locale].sarWorkbench;
 
   const [isRunning, setIsRunning] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [lastElapsedMs, setLastElapsedMs] = useState<number | null>(null);
+  const [lastCacheHit, setLastCacheHit] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [sourceMode, setSourceMode] = useState<'gemini-live' | 'deterministic-fallback' | null>(null);
+  const [sourceMode, setSourceMode] = useState<EvolutionSourceMode | null>(null);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
+  const [breakerState, setBreakerState] = useState<CircuitBreakerSnapshot | null>(null);
+  const [resettingBreaker, setResettingBreaker] = useState(false);
   const [adoptedToast, setAdoptedToast] = useState(false);
   const [adoptedRound, setAdoptedRound] = useState<number | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const abortReasonRef = useRef<'user' | 'timeout' | null>(null);
 
   const bottlenecks = useMemo(
     () => diagnoseLeadBottlenecks(lead, modality),
     [lead, modality]
   );
 
-  const handleRunEvolution = async () => {
+  // Live elapsed timer while an evolution request is in flight
+  useEffect(() => {
+    if (!isRunning) return;
+    const started = Date.now();
+    setElapsedSec(0);
+    const id = setInterval(() => {
+      setElapsedSec((Date.now() - started) / 1000);
+    }, 100);
+    return () => clearInterval(id);
+  }, [isRunning]);
+
+  // Abort any in-flight request on unmount
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const runLocalSafetyFallback = (reasonText: string, startedMs: number) => {
+    const localRounds = buildDeterministicEvolutionFallback(
+      lead.evaluation.name,
+      lead.evaluation.smiles,
+      bottlenecks,
+      locale
+    );
+    const traj = evaluateEvolutionTrajectory(target, lead, localRounds, modality);
+    setSourceMode('client-safety-fallback');
+    setLastCacheHit(false);
+    setLastElapsedMs(Date.now() - startedMs);
+    setAiNotice(reasonText);
+    setErrorMsg(null);
+    onEvolutionComplete(traj);
+  };
+
+  const handleAbortAndFallback = () => {
+    if (!abortRef.current) return;
+    abortReasonRef.current = 'user';
+    abortRef.current.abort();
+  };
+
+  const handleResetCircuitBreaker = async () => {
+    setResettingBreaker(true);
+    try {
+      const resp = await fetch('/api/system/circuit-breakers/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serviceId: 'gemini-evolve' }),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as { breaker?: CircuitBreakerSnapshot };
+        if (data.breaker) {
+          setBreakerState(data.breaker);
+          setAiNotice(
+            isEn
+              ? 'Evolution circuit breaker reset to CLOSED. Next run will probe live Gemini.'
+              : '已重置进化器熔断状态为 CLOSED，下次运行将重新探测云端模型。'
+          );
+        }
+      }
+    } finally {
+      setResettingBreaker(false);
+    }
+  };
+
+  const handleRunEvolution = async (mode: 'auto' | 'deterministic_fast' = 'auto') => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    abortReasonRef.current = null;
+
+    const startedMs = Date.now();
     setIsRunning(true);
     setErrorMsg(null);
     setAiNotice(null);
+
+    const clientTimer = setTimeout(() => {
+      abortReasonRef.current = 'timeout';
+      controller.abort();
+    }, CLIENT_HARD_TIMEOUT_MS);
+
     try {
       const resp = await fetch('/api/discovery/evolve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           targetSymbol: target.symbol,
           targetName: target.name,
@@ -77,29 +184,100 @@ export const LeadEvolutionPanel: React.FC<LeadEvolutionPanelProps> = ({
           modality,
           bottlenecks,
           locale,
+          mode,
+          seed: 42,
         }),
       });
       const data = (await resp.json()) as EvolveApiResponse;
-      if (!resp.ok || !Array.isArray(data.rounds)) {
-        throw new Error(data.error || 'Multi-round evolution request failed');
+      if (!resp.ok || !Array.isArray(data.rounds) || data.rounds.length === 0) {
+        throw new Error(data.error || `Evolution HTTP ${resp.status}`);
       }
       setSourceMode(data.sourceMode);
-      if (data.aiNotice) setAiNotice(data.aiNotice);
+      setLastCacheHit(Boolean(data.cacheHit));
+      setLastElapsedMs(
+        typeof data.elapsedMs === 'number' ? data.elapsedMs : Date.now() - startedMs
+      );
+      if (data.circuitBreaker) {
+        setBreakerState(data.circuitBreaker);
+      }
+      if (data.aiNotice) {
+        setAiNotice(data.aiNotice);
+      }
       const traj = evaluateEvolutionTrajectory(target, lead, data.rounds, modality);
       onEvolutionComplete(traj);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Evolution failed');
+      const isAbort =
+        (err instanceof Error && err.name === 'AbortError') ||
+        abortReasonRef.current !== null;
+      const reason = abortReasonRef.current;
+
+      if (isAbort && reason === 'user') {
+        runLocalSafetyFallback(
+          isEn
+            ? 'Aborted live cloud wait and immediately completed R1→R3 via local deterministic MedChem fallback.'
+            : '已主动中止云端等待，并即时通过本地确定性母核改构引擎完成 R1→R3 进化输出。',
+          startedMs
+        );
+      } else if (isAbort && reason === 'timeout') {
+        runLocalSafetyFallback(
+          isEn
+            ? `Client safety guard triggered at ${Math.round(CLIENT_HARD_TIMEOUT_MS / 1000)}s: seamlessly switched to local deterministic R1→R3 evolution so your workflow never stalls.`
+            : `前端 ${Math.round(CLIENT_HARD_TIMEOUT_MS / 1000)}s 防卡死超时保护已触发：已自动切换本地确定性母核改构引擎完成 R1→R3 进化，杜绝无限等待。`,
+          startedMs
+        );
+      } else {
+        const msg = err instanceof Error ? err.message : 'Evolution network error';
+        runLocalSafetyFallback(
+          isEn
+            ? `Upstream evolution request failed (${msg.slice(0, 90)}); seamlessly completed via local deterministic MedChem fallback.`
+            : `云端进化接口暂不可用（${msg.slice(0, 80)}），已自动启用本地确定性母核改构引擎完成 R1→R3 进化。`,
+          startedMs
+        );
+      }
     } finally {
+      clearTimeout(clientTimer);
+      abortRef.current = null;
+      abortReasonRef.current = null;
       setIsRunning(false);
     }
   };
 
   const handleAdopt = () => {
     if (!evolution) return;
-    onAdoptEvolvedLead(evolution.bestSnapshot.name, evolution.bestSnapshot.smiles);
+    onAdoptEvolvedLead(
+      evolution.bestSnapshot.name,
+      evolution.bestSnapshot.smiles,
+      evolution.bestSnapshot.round
+    );
     setAdoptedToast(true);
     setTimeout(() => setAdoptedToast(false), 3200);
   };
+
+  const sourceLabel = useMemo(() => {
+    if (!sourceMode) return null;
+    switch (sourceMode) {
+      case 'gemini-live':
+        return lastCacheHit
+          ? isEn
+            ? 'Gemini Live (Replay Cache HIT)'
+            : 'Gemini AI 实时改构（确定性缓存命中）'
+          : copy.sourceLive;
+      case 'timeout-fallback':
+        return isEn
+          ? 'Timeout Auto-Fallback (Parent-Preserving MedChem)'
+          : '超时自动平滑降级（母核药化引擎）';
+      case 'circuit-open-fallback':
+        return isEn
+          ? 'Circuit-Breaker Fast Fallback (<20ms)'
+          : '熔断快速降级（毫秒级防卡死）';
+      case 'client-safety-fallback':
+        return isEn
+          ? 'Client Safety-Net Fallback (Local Deterministic)'
+          : '前端防卡死安全网（本地确定性引擎）';
+      default:
+        return copy.sourceFallback;
+    }
+  }, [sourceMode, lastCacheHit, isEn, copy.sourceLive, copy.sourceFallback]);
 
   // Compute SVG polyline coordinates for MPO score (0-100) & SafetyScreen-8 clean count (0-8)
   const chartW = 540;
@@ -112,7 +290,7 @@ export const LeadEvolutionPanel: React.FC<LeadEvolutionPanelProps> = ({
   const points = evolution?.rounds ?? [];
   const xFor = (idx: number) =>
     points.length <= 1 ? padX : padX + (idx / (points.length - 1)) * innerW;
-  const yMpo = (score: number) => padY + innerH - (Math.max(40, Math.min(100, score)) - 40) / 60 * innerH;
+  const yMpo = (score: number) => padY + innerH - ((Math.max(40, Math.min(100, score)) - 40) / 60) * innerH;
   const ySafety = (clean: number) => padY + innerH - (Math.max(0, Math.min(8, clean)) / 8) * innerH;
 
   const mpoPath = points.map((p, i) => `${xFor(i).toFixed(1)},${yMpo(p.mpoScore).toFixed(1)}`).join(' ');
@@ -127,27 +305,94 @@ export const LeadEvolutionPanel: React.FC<LeadEvolutionPanelProps> = ({
     >
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <GitBranch className="w-4 h-4 text-indigo-700" />
             <h3 className="text-sm font-bold text-slate-900">{copy.title}</h3>
+            {breakerState && (
+              <span
+                data-testid="evolution-breaker-pill"
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                  breakerState.state === 'OPEN'
+                    ? 'border-rose-300 bg-rose-50 text-rose-700'
+                    : breakerState.state === 'HALF_OPEN'
+                      ? 'border-amber-300 bg-amber-50 text-amber-800'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                }`}
+              >
+                <ShieldAlert className="w-3 h-3" />
+                <span>
+                  CB: {breakerState.state}
+                  {breakerState.consecutiveFailures > 0
+                    ? ` (fail ${breakerState.consecutiveFailures})`
+                    : ''}
+                </span>
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-600 mt-1">{copy.subtitle}</p>
         </div>
 
-        <button
-          type="button"
-          data-testid="run-evolution-btn"
-          onClick={handleRunEvolution}
-          disabled={isRunning}
-          className="inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-lg text-xs font-semibold bg-indigo-700 hover:bg-indigo-800 disabled:bg-indigo-400 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {isRunning ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <>
+              <span
+                data-testid="evolution-elapsed-timer"
+                className="font-mono text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1.5 tabular-nums"
+              >
+                {elapsedSec.toFixed(1)}s / 18s
+              </span>
+              <button
+                type="button"
+                data-testid="abort-evolution-btn"
+                onClick={handleAbortAndFallback}
+                className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>{isEn ? 'Abort & Fast Fallback' : '中止并极速降级'}</span>
+              </button>
+            </>
           ) : (
-            <Sparkles className="w-3.5 h-3.5" />
+            <>
+              {breakerState?.state === 'OPEN' && (
+                <button
+                  type="button"
+                  data-testid="reset-evolution-breaker-btn"
+                  onClick={() => void handleResetCircuitBreaker()}
+                  disabled={resettingBreaker}
+                  className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-lg text-xs font-semibold border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Reset Breaker' : '重置熔断探测'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="run-evolution-fast-btn"
+                onClick={() => void handleRunEvolution('deterministic_fast')}
+                className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-lg text-xs font-semibold border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Zap className="w-3.5 h-3.5 text-amber-600" />
+                <span>{isEn ? 'Fast Deterministic (<0.1s)' : '极速确定性进化'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="run-evolution-btn"
+                onClick={() => void handleRunEvolution('auto')}
+                disabled={isRunning}
+                className="inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-lg text-xs font-semibold bg-indigo-700 hover:bg-indigo-800 disabled:bg-indigo-400 text-white transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{copy.runBtn}</span>
+              </button>
+            </>
           )}
-          <span>{isRunning ? copy.runningBtn : copy.runBtn}</span>
-        </button>
+          {isRunning && (
+            <div className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
+              <span>{copy.runningBtn}</span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Diagnosed Bottlenecks */}
@@ -189,7 +434,10 @@ export const LeadEvolutionPanel: React.FC<LeadEvolutionPanelProps> = ({
       )}
 
       {aiNotice && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+        <div
+          data-testid="evolution-fallback-notice"
+          className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900"
+        >
           {aiNotice}
         </div>
       )}
@@ -198,12 +446,22 @@ export const LeadEvolutionPanel: React.FC<LeadEvolutionPanelProps> = ({
       {evolution && (
         <div className="space-y-4 pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-800">
               <TrendingUp className="w-4 h-4 text-emerald-700" />
               <span>{copy.trajectoryTitle}</span>
-              {sourceMode && (
-                <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
-                  {sourceMode === 'gemini-live' ? copy.sourceLive : copy.sourceFallback}
+              {sourceLabel && (
+                <span
+                  data-testid="evolution-resilience-badge"
+                  className={`text-[10px] font-medium px-2 py-0.5 rounded border ${
+                    sourceMode === 'gemini-live'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : sourceMode === 'circuit-open-fallback' || sourceMode === 'timeout-fallback'
+                        ? 'bg-amber-50 text-amber-900 border-amber-200'
+                        : 'bg-slate-100 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {sourceLabel}
+                  {lastElapsedMs !== null ? ` · ${lastElapsedMs < 1000 ? `${lastElapsedMs}ms` : `${(lastElapsedMs / 1000).toFixed(1)}s`}` : ''}
                 </span>
               )}
             </div>
@@ -361,7 +619,7 @@ export const LeadEvolutionPanel: React.FC<LeadEvolutionPanelProps> = ({
                         type="button"
                         data-testid={`adopt-round-btn-${snap.round}`}
                         onClick={() => {
-                          onAdoptEvolvedLead(snap.name, snap.smiles);
+                          onAdoptEvolvedLead(snap.name, snap.smiles, snap.round);
                           setAdoptedRound(snap.round);
                           setTimeout(() => setAdoptedRound(null), 2600);
                         }}

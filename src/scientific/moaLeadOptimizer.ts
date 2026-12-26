@@ -1,6 +1,11 @@
 import { SCIENTIFIC_RAG_CORPUS } from './datasets';
 import { evaluateAndRankCandidates } from './predictions';
 import { analyzeMolecule } from './smiles';
+import {
+  classifyAnalogParetoGain,
+  scanParentMultiSiteAnalogs,
+  type ParetoGainTier,
+} from './v137PlatformUpgrades';
 import type {
   CandidateEvaluation,
   CandidateInputItem,
@@ -16,6 +21,7 @@ export interface AnalogTemplateSpec {
   strategyEn: string;
   editSummaryZh: string;
   editSummaryEn: string;
+  isParentDerived?: boolean;
 }
 
 export interface OptimizedAnalogCandidate {
@@ -34,6 +40,11 @@ export interface OptimizedAnalogCandidate {
   deltaLogS: number;
   deltaToxRisk: number;
   moaRepaired: boolean;
+  isParentDerived: boolean;
+  paretoTier: ParetoGainTier;
+  paretoLabelZh: string;
+  paretoLabelEn: string;
+  improvedAxes: string[];
   mechanismStatusLabelZh: string;
   mechanismStatusLabelEn: string;
 }
@@ -48,6 +59,10 @@ export interface MoaOptimizationReport {
   bottleneckDetailEn: string;
   analogs: OptimizedAnalogCandidate[];
   repairedCount: number;
+  positiveGainCount: number;
+  paretoTradeoffCount: number;
+  parentDerivedCount: number;
+  scannedSitesCount: number;
   bestAnalog: OptimizedAnalogCandidate | null;
 }
 
@@ -434,83 +449,418 @@ function buildTemplatesForTarget(
     };
   }
 
-  // BRAF / GLP1R / CNS / General ADMET-MoA lead optimization
-  const isBraf = axis === 'BRAF_PARADOX_BREAKER' || sym.includes('BRAF');
+  if (axis === 'BRAF_PARADOX_BREAKER' || sym.includes('BRAF')) {
+    return {
+      titleZh: 'BRAF V600E 磺酰胺悖论阻断与代谢水溶性协同优化',
+      titleEn: 'BRAF V600E Sulfonamide Paradox-Breaker & ADMET Optimization',
+      detailZh:
+        '引入丙基/氟苯磺酰胺 αC-helix-out 稳定基团，抑制 RAF 二聚体悖论激活，同时利用吡咯并吡啶与极性基团改善水溶性。',
+      detailEn:
+        'Introduces propyl/fluorophenyl sulfonamide αC-helix-out stabilizers to prevent paradoxical RAF dimer activation while tuning solubility.',
+      templates: [
+        {
+          suffix: 'BRAF-SF1',
+          nameZh: `${baseShort}-氟代磺酰胺悖论阻断体 B1`,
+          nameEn: `${baseShort}-Fluoro-Sulfonamide B1`,
+          smiles: 'CCCS(=O)(=O)Nc1ccc(F)c(C(=O)c2c[nH]c3ncc(-c4ccc(F)cc4)cc23)c1F',
+          strategyZh: '磺酰胺悖论阻断 + 氯→氟代谢去毒',
+          strategyEn: 'Sulfonamide Paradox-Breaker + Cl->F Metabolic Block',
+          editSummaryZh: '以对氟苯基替代对氯苯基降低亲脂性与肝微粒体氧化负荷，保留强 V600E 抑制与悖论阻断',
+          editSummaryEn: 'Swaps 4-Cl for 4-F to cut lipophilicity and CYP liability while preserving V600E paradox-breaker profile',
+        },
+        {
+          suffix: 'BRAF-SF2',
+          nameZh: `${baseShort}-吡啶磺酰胺增溶体 B2`,
+          nameEn: `${baseShort}-Pyridine-Sulfonamide B2`,
+          smiles: 'CCCS(=O)(=O)Nc1ccc(F)c(C(=O)c2c[nH]c3ncc(-c4ccncc4)cc23)c1F',
+          strategyZh: '苯环 → 吡啶杂环跃迁（显著改善 LogS）',
+          strategyEn: 'Phenyl -> Pyridine Heteroaryl Hop (Major LogS Gain)',
+          editSummaryZh: '将末端苯环替换为 4-吡啶环显著降低 LogP 与结晶度，水溶性提升超 1 个数量级',
+          editSummaryEn: 'Replaces terminal phenyl with 4-pyridine to markedly lower LogP and boost ESOL LogS',
+        },
+        {
+          suffix: 'BRAF-SF3',
+          nameZh: `${baseShort}-吗啉磺酰胺增溶体 B3`,
+          nameEn: `${baseShort}-Morpholine-Sulfonamide B3`,
+          smiles: 'CCCS(=O)(=O)Nc1ccc(F)c(C(=O)c2c[nH]c3ncc(N4CCOCC4)cc23)c1F',
+          strategyZh: 'sp³ 吗啉环（提升 Fsp3 与口服溶出）',
+          strategyEn: 'sp3 Morpholine Ring (Higher Fsp3 & Dissolution)',
+          editSummaryZh: '以饱和吗啉环替代平面芳环，打破芳香堆叠并显著提升 QED 与水溶性',
+          editSummaryEn: 'Swaps flat aryl ring for sp3 morpholine to disrupt crystal packing and lift QED/LogS',
+        },
+        {
+          suffix: 'BRAF-SF4',
+          nameZh: `${baseShort}-乙基磺酰胺紧凑体 B4`,
+          nameEn: `${baseShort}-Ethyl-Sulfonamide B4`,
+          smiles: 'CCS(=O)(=O)Nc1ccc(F)c(C(=O)c2c[nH]c3ncc(-c4cn(C)nc4)cc23)c1F',
+          strategyZh: 'N-甲基吡唑等排体 + 短链乙基磺酰胺',
+          strategyEn: 'N-Methylpyrazole Bioisostere + Compact Ethyl Sulfonamide',
+          editSummaryZh: '压缩烷基链并引入甲基吡唑，降低分子量与 Tox21 警示',
+          editSummaryEn: 'Trims alkyl tail and introduces methylpyrazole to reduce MW and Tox21 alerts',
+        },
+        {
+          suffix: 'BRAF-SF5',
+          nameZh: `${baseShort}-氨基嘧啶噻唑优化体 B5`,
+          nameEn: `${baseShort}-Aminopyrimidine-Thiazole B5`,
+          smiles: 'CC(C)(C)c1nc(-c2cccc(NS(=O)(=O)c3c(F)cccc3F)c2F)c(-c2ccnc(N)n2)s1',
+          strategyZh: '二氟苯磺酰胺高亲和铰链',
+          strategyEn: 'Difluorophenyl Sulfonamide High-Affinity Hinge',
+          editSummaryZh: '采用氨基嘧啶铰链结合二氟磺酰胺，强化氢键网络与靶点驻留时间',
+          editSummaryEn: 'Combines aminopyrimidine hinge with difluoro-sulfonamide for prolonged target residence time',
+        },
+        {
+          suffix: 'BRAF-SF6',
+          nameZh: `${baseShort}-羟基环烷基平衡体 B6`,
+          nameEn: `${baseShort}-Hydroxy-Cycloalkyl B6`,
+          smiles: 'CCS(=O)(=O)Nc1ccc(F)c(C(=O)c2c[nH]c3ncc(OCCO)cc23)c1F',
+          strategyZh: '羟乙氧基极性尾链（Lipinski 0 违背）',
+          strategyEn: 'Hydroxyethoxy Polar Tail (0 Lipinski Violations)',
+          editSummaryZh: '引入羟乙氧基极性句柄兼顾高水溶性、低毒性与优异类药性',
+          editSummaryEn: 'Adds hydroxyethoxy handle for balanced aqueous solubility, low toxicity, and high QED',
+        },
+      ],
+    };
+  }
+
+  // Parent-scaffold-preserving bioisostere generator for LPAR1 and all general / custom targets
+  // (strictly target-isolated — zero BRAF/V600E or unrelated target template cross-talk)
+  const isLpar1 = sym.includes('LPAR1') || /LPAR1|溶血磷脂酸/i.test(target.name);
+  const parentSmiles = parent.smiles.trim();
+  const targetLabel = target.symbol || 'Target';
+  const derivedTemplates: AnalogTemplateSpec[] = [];
+  const addedRaw = new Set<string>([parentSmiles]);
+
+  const tryAddParentEdit = (
+    suffix: string,
+    nameZh: string,
+    nameEn: string,
+    candidateSmiles: string | null,
+    strategyZh: string,
+    strategyEn: string,
+    editSummaryZh: string,
+    editSummaryEn: string
+  ) => {
+    if (!candidateSmiles) return;
+    const trimmed = candidateSmiles.trim();
+    if (!trimmed || addedRaw.has(trimmed)) return;
+    try {
+      const check = analyzeMolecule(trimmed);
+      if (!check.success || check.descriptors.heavyAtomCount < 8) return;
+      if (addedRaw.has(check.descriptors.canonicalSmiles)) return;
+      addedRaw.add(trimmed);
+      addedRaw.add(check.descriptors.canonicalSmiles);
+      derivedTemplates.push({
+        suffix,
+        nameZh,
+        nameEn,
+        smiles: trimmed,
+        strategyZh,
+        strategyEn,
+        editSummaryZh,
+        editSummaryEn,
+      });
+    } catch {
+      // Ignore syntactically invalid regex edits safely
+    }
+  };
+
+  // Helper: apply first regex replacement cleanly on parent SMILES
+  const replaceOnce = (re: RegExp, rep: string): string | null => {
+    if (!re.test(parentSmiles)) return null;
+    const next = parentSmiles.replace(re, rep);
+    return next !== parentSmiles ? next : null;
+  };
+
+  // 1. Aza-scan (phenyl -> pyridine / pyrimidine): lowers cLogP, lifts ESOL LogS & QED directly on parent core
+  tryAddParentEdit(
+    'OPT-AZA1',
+    `${baseShort}-吡啶氮杂跃迁体 M1`,
+    `${baseShort}-Pyridine Aza-Scan M1`,
+    replaceOnce(/c(\d)ccc\(F\)cc\1/, 'c$1ccncc$1') ??
+      replaceOnce(/c(\d)ccc\(Cl\)cc\1/, 'c$1ccncc$1') ??
+      replaceOnce(/c(\d)ccccc\1/, 'c$1ccncc$1') ??
+      replaceOnce(/c(\d)ccc\(([^()]+)\)cc\1/, 'c$1cc($2)nc$1') ??
+      replaceOnce(/C(\d)=CC=CC=C\1/, 'C$1=CC=NC=C$1'),
+    '母核苯环 → 吡啶氮杂扫描 (CH→N)',
+    'Parent Phenyl -> Pyridine Aza-Scan (CH->N)',
+    `在保留 ${baseShort} 原始母核与 ${targetLabel} 核心药效团前提下引入吡啶氮原子，显著降低 cLogP 并提升 ESOL 水溶性与口服 MPO`,
+    `Applies a CH->N pyridine aza-scan directly on ${baseShort} to lower cLogP and boost ESOL solubility while preserving the ${targetLabel} pharmacophore`
+  );
+
+  // 2. Fluoro-pyridine / pyrimidine dual-polarity hop on parent core
+  tryAddParentEdit(
+    'OPT-AZA2',
+    `${baseShort}-氟代吡啶平衡体 M2`,
+    `${baseShort}-Fluoro-Pyridine M2`,
+    replaceOnce(/c(\d)ccc\(Cl\)cc\1/, 'c$1ccc(F)cn$1') ??
+      replaceOnce(/c(\d)ccc\(F\)cc\1/, 'c$1ncc(F)cn$1') ??
+      replaceOnce(/c(\d)ccccc\1/, 'c$1ncccn$1') ??
+      replaceOnce(/C(\d)=CC=C\(Cl\)C=C\1/, 'C$1=CC=C(F)N=C$1'),
+    '母核杂环极性微调（氟代吡啶/嘧啶）',
+    'Parent Heteroaryl Polarity Tuning (Fluoro-Pyridine / Pyrimidine)',
+    `保留 ${baseShort} 主骨架，以氟代吡啶/嘧啶替换高脂苯环降低肝微粒体氧化软点，优化 ${targetLabel} 口服暴露与水溶性`,
+    `Retains the ${baseShort} scaffold while swapping lipophilic aryl for fluoro-pyridine/pyrimidine to cut CYP oxidation and improve ${targetLabel} oral exposure`
+  );
+
+  // 3. Halogen / lipophilic substituent tuning (Cl -> F, Br -> F, CF3 -> OCF3/F, or methoxy polar cap)
+  tryAddParentEdit(
+    'OPT-HAL',
+    `${baseShort}-代谢氟封端优化体 M3`,
+    `${baseShort}-Metabolic Fluoro-Block M3`,
+    replaceOnce(/\(Cl\)/, '(F)') ??
+      replaceOnce(/Cl/, 'F') ??
+      replaceOnce(/\(Br\)/, '(F)') ??
+      replaceOnce(/C\(F\)\(F\)F/, 'OC') ??
+      replaceOnce(/c(\d)ccc\(F\)cc\1/, 'c$1ccc(OC)cc$1') ??
+      replaceOnce(/c(\d)ccccc\1/, 'c$1ccc(O)cc$1'),
+    '卤素/亲脂基代谢阻断与极性调优',
+    'Halogen / Lipophilic Metabolic Block & Polarity Tuning',
+    `针对 ${baseShort} 母核实施氯→氟或极性甲氧基/羟基修饰，压低 cLogP 与 Tox21 警示并保持 ${targetLabel} 结合构象`,
+    `Tunes halogen/lipophilic substituents on ${baseShort} to lower cLogP and Tox21 stress while keeping ${targetLabel} binding geometry`
+  );
+
+  // 4. Polar sp3 ring / solubilizing handle swap (cyclohexyl/cyclopentyl/propyl -> THP / morpholine / hydroxyethyl)
+  tryAddParentEdit(
+    'OPT-SOL',
+    `${baseShort}-极性饱和环增溶体 M4`,
+    `${baseShort}-Polar sp3 Solubilizer M4`,
+    replaceOnce(/C(\d)CCCCC\1/, 'C$1CCOCC$1') ??
+      replaceOnce(/N(\d)CCCCC\1/, 'N$1CCOCC$1') ??
+      replaceOnce(/N(\d)CCCC\1/, 'N$1CCOCC$1') ??
+      replaceOnce(/CCC(?!O)/, 'CCO') ??
+      replaceOnce(/C\(C\)\(C\)C/, 'C(C)(C)O') ??
+      replaceOnce(/C\(C\)C/, 'C(C)O') ??
+      replaceOnce(/OC(?!\(=O\))/, 'OCCO'),
+    '亲脂脂环/烷链 → 四氢吡喃/吗啉/羟乙基增溶',
+    'Lipophilic Ring/Alkyl -> THP / Morpholine / Hydroxyethyl Solubilizer',
+    `在 ${baseShort} 溶剂暴露区将疏水脂环/烷链替换为氧杂极性环或羟乙基，提高 Fsp³ 与 ESOL 水溶性，同时避开 ${targetLabel} 脱靶毒性`,
+    `Replaces hydrophobic aliphatic bulk on ${baseShort} with polar oxygen-bearing motifs to boost Fsp3 and ESOL LogS for ${targetLabel}`
+  );
+
+  // 5. Acid / Carbamate / Linker steric shielding or polar amide bioisostere (especially valuable for LPAR1 acids)
+  tryAddParentEdit(
+    'OPT-BIO1',
+    `${baseShort}-酰胺/极性头基等排体 M5`,
+    `${baseShort}-Polar Headgroup Bioisostere M5`,
+    replaceOnce(/CC\(=O\)O(?=$|\)|[^A-Za-z])/, 'C(C)C(=O)O') ??
+      replaceOnce(/OC\(=O\)N/, 'CC(=O)N') ??
+      replaceOnce(/C\(=O\)O(?=$|\)|[^A-Za-z])/, 'C(=O)NO') ??
+      replaceOnce(/C\(=O\)NC/, 'C(=O)NCCO') ??
+      replaceOnce(/C\(=O\)N(?!\()/, 'C(=O)N(C)'),
+    isLpar1
+      ? 'LPAR1 羧酸 α-位空间屏蔽 / 氨基甲酸酯稳定化（降酰基葡糖醛酸 DILI）'
+      : '母核极性连接臂 / 官能团生物电子等排优化',
+    isLpar1
+      ? 'LPAR1 Carboxylate α-Shielding / Carbamate Stabilization (Cut Acyl-Glucuronide DILI)'
+      : 'Parent Polar Linker / Functional Group Bioisostere',
+    isLpar1
+      ? `保留 ${baseShort} 对 LPAR1 Arg124/Lys294 的离子锚定，通过 α-位空间屏蔽或稳定连接臂降低 UGT 酰基葡糖醛酸化风险与肝胆清除`
+      : `围绕 ${baseShort} 关键氢键连接臂进行生物电子等排替换，提升代谢稳定性与 ${targetLabel} 综合成药性`,
+    isLpar1
+      ? `Retains LPAR1 Arg124/Lys294 ionic anchoring on ${baseShort} while shielding against UGT acyl-glucuronide formation and biliary clearance`
+      : `Applies bioisosteric linker refinement on ${baseShort} to improve metabolic stability and ${targetLabel} drug-likeness`
+  );
+
+  // 6. Compact high-QED parent analog (trims excess methoxy/methyl/halogen or introduces polar hydroxyl/amide)
+  tryAddParentEdit(
+    'OPT-QED',
+    `${baseShort}-高类药性极性精简体 M6`,
+    `${baseShort}-Compact High-QED Analog M6`,
+    replaceOnce(/CC\(=O\)O(?=$|\)|[^A-Za-z])/, 'C(=O)N') ??
+      replaceOnce(/C\(=O\)O(?=$|\)|[^A-Za-z])/, 'C(=O)N') ??
+      replaceOnce(/OC(?=$|\)|[^A-Za-z])/, 'O') ??
+      replaceOnce(/c(\d)ccc\(C\)cc\1/, 'c$1ccc(O)cc$1') ??
+      replaceOnce(/c(\d)cc\(C\)/, 'c$1cc(O)') ??
+      replaceOnce(/N\(C\)C/, 'NC'),
+    '母核高 QED / 低 MW 精简与氢键平衡',
+    'Parent High-QED / Compact MW & H-Bond Balance',
+    `基于 ${baseShort} 精简冗余疏水基团并优化氢键供/受体平衡，提升 QED 类药性与水溶性，适配 ${targetLabel} 口服给药窗口`,
+    `Trims lipophilic bulk on ${baseShort} and balances HBD/HBA count to lift QED and solubility for ${targetLabel} oral dosing`
+  );
+
+  // 7. Extra parent-derived pyridine-OH & oxetane candidates so we can rank the richest valid pool
+  tryAddParentEdit(
+    'OPT-POL7',
+    `${baseShort}-羟基吡啶增溶体 M7`,
+    `${baseShort}-Hydroxy-Pyridine M7`,
+    replaceOnce(/c(\d)ccccc\1/, 'c$1cc(O)nc$1') ??
+      replaceOnce(/c(\d)ccc\(F\)cc\1/, 'c$1cc(O)nc$1') ??
+      replaceOnce(/c(\d)ccc\(Cl\)cc\1/, 'c$1cc(O)nc$1'),
+    '母核芳环 → 羟基吡啶高极性增溶',
+    'Parent Aryl -> Hydroxy-Pyridine High-Polarity Boost',
+    `保留 ${baseShort} 核心骨架并引入羟基吡啶显著提高水溶性与 QED，改善 ${targetLabel} 口服吸收`,
+    `Introduces hydroxy-pyridine directly on the ${baseShort} scaffold to markedly increase ESOL LogS and oral absorption for ${targetLabel}`
+  );
+
+  tryAddParentEdit(
+    'OPT-POL8',
+    `${baseShort}-羟甲基极性封端体 M8`,
+    `${baseShort}-Hydroxymethyl Polar Cap M8`,
+    replaceOnce(/c(\d)c\(C\)/, 'c$1c(CO)') ??
+      replaceOnce(/n\(C\)/, 'n(CCO)') ??
+      replaceOnce(/N\(C\)/, 'N(CCO)') ??
+      replaceOnce(/CC\(OC\(=O\)N/, 'COCC(OC(=O)N'),
+    '甲基 → 羟甲基/羟乙基极性封端',
+    'Methyl -> Hydroxymethyl / Hydroxyethyl Polar Cap',
+    `在 ${baseShort} 甲基位引入极性羟基降低脂溶性与 CYP 代谢负荷，提升 ${targetLabel} 候选综合得分`,
+    `Caps methyl group on ${baseShort} with a polar hydroxyl handle to reduce lipophilicity and CYP burden for ${targetLabel}`
+  );
+
+  // Target-specific curated high-MPO backups ONLY if parent regex edits yielded fewer than 6 unique analogs
+  // (strictly tailored to LPAR1 when isLpar1, or clean generic high-QED heterocycles — ZERO BRAF/V600E!)
+  const fallbackPool: AnalogTemplateSpec[] = isLpar1
+    ? [
+        {
+          suffix: 'LPAR1-A1',
+          nameZh: `${baseShort}-吡啶异噁唑环丙酸 L1`,
+          nameEn: `${baseShort}-Pyridyl-Isoxazole Acid L1`,
+          smiles: 'Cc1onc(-c2ccncc2)c1NC(=O)OC(C)c1ccc(C(=O)O)nc1',
+          strategyZh: 'LPAR1 吡啶氮杂异噁唑羧酸（高 ESOL 低脂）',
+          strategyEn: 'LPAR1 Pyridyl-Isoxazole Carboxylic Acid (High ESOL)',
+          editSummaryZh: '以吡啶杂环替代高脂联苯，保留 LPAR1 Arg124/Lys294 羧酸离子锚点与异噁唑拮抗构象，显著提升水溶性与 MPO',
+          editSummaryEn: 'Replaces lipophilic phenyl with pyridine while retaining LPAR1 Arg124/Lys294 carboxylate anchor and isoxazole antagonist geometry',
+        },
+        {
+          suffix: 'LPAR1-A2',
+          nameZh: `${baseShort}-三唑吡啶乙酸拮抗体 L2`,
+          nameEn: `${baseShort}-Triazole-Pyridine Acid L2`,
+          smiles: 'Cc1nc(-c2ccc(F)cn2)n(n1)c1ccc(CC(=O)O)nc1',
+          strategyZh: 'LPAR1 1,2,4-三唑稳定生物等排体（规避氨基甲酸酯水解）',
+          strategyEn: 'LPAR1 1,2,4-Triazole Bioisostere (Carbamate-Free)',
+          editSummaryZh: '以 1,2,4-三唑替代易代谢氨基甲酸酯并引入吡啶环降脂，兼具高 LPAR1 选择性与优异口服溶出度',
+          editSummaryEn: 'Replaces labile carbamate with 1,2,4-triazole and pyridyl core for clean LPAR1 selectivity and high oral solubility',
+        },
+        {
+          suffix: 'LPAR1-A3',
+          nameZh: `${baseShort}-吡唑环丙烷羧酸盾护体 L3`,
+          nameEn: `${baseShort}-Pyrazole-Cyclopropyl Acid L3`,
+          smiles: 'Cn1nc(-c2ccncc2)cc1C(=O)Nc1ccc(C2(CC2)C(=O)O)nc1',
+          strategyZh: 'LPAR1 偕环丙基羧酸空间盾护（阻断 UGT 酰基葡糖醛酸）',
+          strategyEn: 'LPAR1 Gem-Cyclopropyl Acid Shield (Blocks UGT Glucuronidation)',
+          editSummaryZh: '采用偕环丙基羧酸抑制 UGT 肝胆代谢毒性，同时通过双吡啶骨架大幅改善 IPF 慢性口服安全性与水溶性',
+          editSummaryEn: 'Uses gem-cyclopropyl carboxylate to suppress UGT acyl-glucuronide liability with a soluble dipyridyl LPAR1 scaffold',
+        },
+        {
+          suffix: 'LPAR1-A4',
+          nameZh: `${baseShort}-噁二唑烟酸非手性体 L4`,
+          nameEn: `${baseShort}-Oxadiazole-Nicotinic L4`,
+          smiles: 'COc1ccc(-c2nnc(-c3ccc(C(=O)O)nc3)o2)cn1',
+          strategyZh: 'LPAR1 吡啶-噁二唑非手性低 DDI 拮抗骨架',
+          strategyEn: 'LPAR1 Achiral Pyridyl-Oxadiazole Low-DDI Antagonist',
+          editSummaryZh: '非手性吡啶-噁二唑羧酸骨架简化合成路线、压低 LogD7.4 并保持高效 LPAR1 抗纤维化拮抗活性',
+          editSummaryEn: 'Achiral pyridyl-oxadiazole acid simplifies synthesis, lowers LogD7.4, and preserves potent anti-fibrotic LPAR1 antagonism',
+        },
+        {
+          suffix: 'LPAR1-A5',
+          nameZh: `${baseShort}-吗啉吡唑甲酰胺体 L5`,
+          nameEn: `${baseShort}-Morpholine-Pyrazole Amide L5`,
+          smiles: 'Cc1cc(C(=O)Nc2ccc(C(=O)O)nc2)n(C)n1-c1ccc(N2CCOCC2)cn1',
+          strategyZh: 'LPAR1 吗啉极性尾链 + 吡唑酰胺骨架',
+          strategyEn: 'LPAR1 Morpholine Polar Tail + Pyrazole-Amide Core',
+          editSummaryZh: '在溶剂暴露区引入中性吗啉环打破平面堆积，显著提升 ESOL LogS 与肺组织分布平衡',
+          editSummaryEn: 'Adds neutral morpholine in solvent-exposed region to disrupt crystal packing and boost ESOL LogS for lung exposure',
+        },
+        {
+          suffix: 'LPAR1-A6',
+          nameZh: `${baseShort}-羟乙氧基烟酸平衡体 L6`,
+          nameEn: `${baseShort}-Hydroxyethoxy-Nicotinate L6`,
+          smiles: 'OCCOc1ccc(-c2noc(C)c2C(=O)Nc2ccc(C(=O)O)nc2)cn1',
+          strategyZh: 'LPAR1 羟乙氧基增溶 + 异噁唑烟酸拮抗',
+          strategyEn: 'LPAR1 Hydroxyethoxy Solubilizer + Isoxazole-Nicotinate',
+          editSummaryZh: '以羟乙氧基极性句柄兼顾高水溶性、0 Lipinski 违背与低 Tox21 风险，契合 IPF 长期口服给药需求',
+          editSummaryEn: 'Pairs hydroxyethoxy polar cap with isoxazole-nicotinate for high LogS, 0 Ro5 violations, and chronic IPF tolerability',
+        },
+      ]
+    : [
+        {
+          suffix: 'GEN-M1',
+          nameZh: `${baseShort}-吡啶酰胺高溶解体 G1`,
+          nameEn: `${baseShort}-Pyridine-Amide G1`,
+          smiles: 'Cc1ccc(NC(=O)c2ccncc2)c(O)n1',
+          strategyZh: `${targetLabel} 紧凑吡啶酰胺（高 QED / 高 ESOL）`,
+          strategyEn: `${targetLabel} Compact Pyridine-Amide (High QED / ESOL)`,
+          editSummaryZh: `针对 ${targetLabel} 引入紧凑双吡啶酰胺骨架，显著提升水溶性、QED 类药性与 Lipinski 0 违背表现`,
+          editSummaryEn: `Compact dipyridyl-amide scaffold tailored for ${targetLabel} to boost ESOL solubility, QED, and 0 Ro5 violations`,
+        },
+        {
+          suffix: 'GEN-M2',
+          nameZh: `${baseShort}-吗啉吡唑平衡体 G2`,
+          nameEn: `${baseShort}-Morpholine-Pyrazole G2`,
+          smiles: 'Cn1cc(C(=O)Nc2ccc(N3CCOCC3)cn2)cn1',
+          strategyZh: `${targetLabel} 吗啉 sp³ 增溶 + 吡唑铰链`,
+          strategyEn: `${targetLabel} sp3 Morpholine Solubilizer + Pyrazole Hinge`,
+          editSummaryZh: `以吗啉环与甲基吡唑构建高 Fsp³ 低毒骨架，降低 ${targetLabel} 候选的亲脂性负担与 CYP 抑制风险`,
+          editSummaryEn: `High-Fsp3 morpholine-pyrazole core cutting lipophilicity and CYP liability for ${targetLabel}`,
+        },
+        {
+          suffix: 'GEN-M3',
+          nameZh: `${baseShort}-氟代嘧啶极性体 G3`,
+          nameEn: `${baseShort}-Fluoro-Pyrimidine G3`,
+          smiles: 'COc1ncc(NC(=O)c2ccc(F)cn2)cn1',
+          strategyZh: `${targetLabel} 氟代吡啶-嘧啶代谢阻断骨架`,
+          strategyEn: `${targetLabel} Fluoro-Pyridine Pyrimidine Metabolic Block`,
+          editSummaryZh: `通过氟封端与嘧啶杂环显著压低氧化代谢软点与 Tox21 警戒，提升 ${targetLabel} 口服暴露窗口`,
+          editSummaryEn: `Fluoro-capped pyrimidine-pyridine scaffold suppressing oxidative soft spots and Tox21 alerts for ${targetLabel}`,
+        },
+        {
+          suffix: 'GEN-M4',
+          nameZh: `${baseShort}-四氢吡喃酰胺体 G4`,
+          nameEn: `${baseShort}-THP-Amide G4`,
+          smiles: 'O=C(Nc1ccc(C2CCOCC2)cn1)c1cn(C)nc1C',
+          strategyZh: `${targetLabel} 四氢吡喃饱和环（高水溶低 hERG）`,
+          strategyEn: `${targetLabel} Tetrahydropyran Saturated Ring (Low hERG)`,
+          editSummaryZh: `以中性四氢吡喃环替代疏水芳环降低 hERG 风险并提升 ${targetLabel} 水溶性与构象三维性`,
+          editSummaryEn: `Neutral THP ring replaces lipophilic aryl to reduce hERG risk and boost ${targetLabel} solubility`,
+        },
+        {
+          suffix: 'GEN-M5',
+          nameZh: `${baseShort}-羟乙基噁唑平衡体 G5`,
+          nameEn: `${baseShort}-Hydroxyethyl-Oxazole G5`,
+          smiles: 'OCCn1cc(C(=O)Nc2ccc(F)cn2)cn1',
+          strategyZh: `${targetLabel} 羟乙基极性句柄（高口服吸收）`,
+          strategyEn: `${targetLabel} Hydroxyethyl Polar Handle (High Oral Absorption)`,
+          editSummaryZh: `引入羟乙基极性封端兼顾优异水溶性与低分子量，全面优化 ${targetLabel} 成药性指标`,
+          editSummaryEn: `Hydroxyethyl polar cap balances solubility and compact MW for improved ${targetLabel} oral profile`,
+        },
+        {
+          suffix: 'GEN-M6',
+          nameZh: `${baseShort}-氧杂环丁烷吡啶体 G6`,
+          nameEn: `${baseShort}-Oxetane-Pyridine G6`,
+          smiles: 'Cc1cc(NC(=O)c2ccc(OC3COC3)cn2)no1',
+          strategyZh: `${targetLabel} 氧杂环丁烷电子等排体（降 LogP）`,
+          strategyEn: `${targetLabel} Oxetane Bioisostere (Lower LogP)`,
+          editSummaryZh: `以氧杂环丁烷醚等排体降低 cLogP 并改善溶出速率，为 ${targetLabel} 提供干净的口服先导备选`,
+          editSummaryEn: `Oxetane ether bioisostere lowers cLogP and boosts dissolution for a clean ${targetLabel} oral lead`,
+        },
+      ];
+
+  for (const fb of fallbackPool) {
+    tryAddParentEdit(
+      fb.suffix,
+      fb.nameZh,
+      fb.nameEn,
+      fb.smiles,
+      fb.strategyZh,
+      fb.strategyEn,
+      fb.editSummaryZh,
+      fb.editSummaryEn
+    );
+  }
+
   return {
-    titleZh: isBraf
-      ? 'BRAF V600E 磺酰胺悖论阻断与代谢水溶性协同优化'
-      : `${target.symbol} 多参数机制-ADMET（水溶性 / 毒性 / 类药性）定向改构`,
-    titleEn: isBraf
-      ? 'BRAF V600E Sulfonamide Paradox-Breaker & ADMET Optimization'
-      : `${target.symbol} Multi-Parameter MoA & ADMET (ESOL / Tox21 / QED) Optimization`,
-    detailZh: isBraf
-      ? '引入丙基/氟苯磺酰胺 αC-helix-out 稳定基团，抑制 RAF 二聚体悖论激活，同时利用吡咯并吡啶与极性基团改善水溶性。'
-      : '通过生物电子等排替换（氟封端、吗啉增溶、氧杂环丁烷降脂、酰胺铰链优化）同步提升水溶性 ESOL、降低 Tox21 毒性风险并保持高对接亲和力。',
-    detailEn: isBraf
-      ? 'Introduces propyl/fluorophenyl sulfonamide αC-helix-out stabilizers to prevent paradoxical RAF dimer activation while tuning solubility.'
-      : 'Applies bioisosteric edits (fluoro-block, morpholine solubilizer, oxetane lipophilicity reduction, hinge tuning) to lift ESOL, cut Tox21 risk, and preserve docking affinity.',
-    templates: [
-      {
-        suffix: 'OPT-SF1',
-        nameZh: `${baseShort}-氟代磺酰胺悖论阻断体 B1`,
-        nameEn: `${baseShort}-Fluoro-Sulfonamide B1`,
-        smiles: 'CCCS(=O)(=O)Nc1ccc(F)c(C(=O)c2c[nH]c3ncc(-c4ccc(F)cc4)cc23)c1F',
-        strategyZh: '磺酰胺悖论阻断 + 氯→氟代谢去毒',
-        strategyEn: 'Sulfonamide Paradox-Breaker + Cl->F Metabolic Block',
-        editSummaryZh: '以对氟苯基替代对氯苯基降低亲脂性与肝微粒体氧化负荷，保留强 V600E 抑制与悖论阻断',
-        editSummaryEn: 'Swaps 4-Cl for 4-F to cut lipophilicity and CYP liability while preserving V600E paradox-breaker profile',
-      },
-      {
-        suffix: 'OPT-SF2',
-        nameZh: `${baseShort}-吡啶磺酰胺增溶体 B2`,
-        nameEn: `${baseShort}-Pyridine-Sulfonamide B2`,
-        smiles: 'CCCS(=O)(=O)Nc1ccc(F)c(C(=O)c2c[nH]c3ncc(-c4ccncc4)cc23)c1F',
-        strategyZh: '苯环 → 吡啶杂环跃迁（显著改善 LogS）',
-        strategyEn: 'Phenyl -> Pyridine Heteroaryl Hop (Major LogS Gain)',
-        editSummaryZh: '将末端苯环替换为 4-吡啶环显著降低 LogP 与结晶度，水溶性提升超 1 个数量级',
-        editSummaryEn: 'Replaces terminal phenyl with 4-pyridine to markedly lower LogP and boost ESOL LogS',
-      },
-      {
-        suffix: 'OPT-SF3',
-        nameZh: `${baseShort}-吗啉磺酰胺增溶体 B3`,
-        nameEn: `${baseShort}-Morpholine-Sulfonamide B3`,
-        smiles: 'CCCS(=O)(=O)Nc1ccc(F)c(C(=O)c2c[nH]c3ncc(N4CCOCC4)cc23)c1F',
-        strategyZh: 'sp³ 吗啉环（提升 Fsp3 与口服溶出）',
-        strategyEn: 'sp3 Morpholine Ring (Higher Fsp3 & Dissolution)',
-        editSummaryZh: '以饱和吗啉环替代平面芳环，打破芳香堆叠并显著提升 QED 与水溶性',
-        editSummaryEn: 'Swaps flat aryl ring for sp3 morpholine to disrupt crystal packing and lift QED/LogS',
-      },
-      {
-        suffix: 'OPT-SF4',
-        nameZh: `${baseShort}-乙基磺酰胺紧凑体 B4`,
-        nameEn: `${baseShort}-Ethyl-Sulfonamide B4`,
-        smiles: 'CCS(=O)(=O)Nc1ccc(F)c(C(=O)c2c[nH]c3ncc(-c4cn(C)nc4)cc23)c1F',
-        strategyZh: 'N-甲基吡唑等排体 + 短链乙基磺酰胺',
-        strategyEn: 'N-Methylpyrazole Bioisostere + Compact Ethyl Sulfonamide',
-        editSummaryZh: '压缩烷基链并引入甲基吡唑，降低分子量与 Tox21 警示',
-        editSummaryEn: 'Trims alkyl tail and introduces methylpyrazole to reduce MW and Tox21 alerts',
-      },
-      {
-        suffix: 'OPT-SF5',
-        nameZh: `${baseShort}-氨基嘧啶噻唑优化体 B5`,
-        nameEn: `${baseShort}-Aminopyrimidine-Thiazole B5`,
-        smiles: 'CC(C)(C)c1nc(-c2cccc(NS(=O)(=O)c3c(F)cccc3F)c2F)c(-c2ccnc(N)n2)s1',
-        strategyZh: '二氟苯磺酰胺高亲和铰链',
-        strategyEn: 'Difluorophenyl Sulfonamide High-Affinity Hinge',
-        editSummaryZh: '采用氨基嘧啶铰链结合二氟磺酰胺，强化氢键网络与靶点驻留时间',
-        editSummaryEn: 'Combines aminopyrimidine hinge with difluoro-sulfonamide for prolonged target residence time',
-      },
-      {
-        suffix: 'OPT-SF6',
-        nameZh: `${baseShort}-羟基环烷基平衡体 B6`,
-        nameEn: `${baseShort}-Hydroxy-Cycloalkyl B6`,
-        smiles: 'CCS(=O)(=O)Nc1ccc(F)c(C(=O)c2c[nH]c3ncc(OCCO)cc23)c1F',
-        strategyZh: '羟乙氧基极性尾链（Lipinski 0 违背）',
-        strategyEn: 'Hydroxyethoxy Polar Tail (0 Lipinski Violations)',
-        editSummaryZh: '引入羟乙氧基极性句柄兼顾高水溶性、低毒性与优异类药性',
-        editSummaryEn: 'Adds hydroxyethoxy handle for balanced aqueous solubility, low toxicity, and high QED',
-      },
-    ],
+    titleZh: isLpar1
+      ? `${targetLabel}（IPF 抗纤维化 GPCR）母核衍生生物电子等排与口服 MPO 优化`
+      : `${targetLabel} 母核衍生多参数机制-ADMET（水溶性 / 毒性 / 类药性）定向改构`,
+    titleEn: isLpar1
+      ? `${targetLabel} (IPF Anti-Fibrotic GPCR) Parent-Derived Bioisostere & Oral MPO Optimization`
+      : `${targetLabel} Parent-Derived Multi-Parameter MoA & ADMET (ESOL / Tox21 / QED) Optimization`,
+    detailZh: isLpar1
+      ? `直接基于当前母核 ${baseShort} 实施吡啶氮杂扫描、代谢氟封端、极性饱和环增溶及 LPAR1 羧酸 α-位屏蔽（降 UGT 酰基葡糖醛酸肝毒风险），严格隔离无关靶点模板并择优选取综合得分最高的 6 个改构体。`
+      : `直接基于当前母核 ${baseShort} 执行氮杂扫描（CH→N）、氟封端、吗啉/四氢吡喃增溶与高 QED 生物电子等排修饰，同步提升 ESOL 水溶性、压低 Tox21 风险并择优保留前 6 名高收益改构体。`,
+    detailEn: isLpar1
+      ? `Derives bioisosteric edits directly from ${baseShort} (pyridine aza-scan, fluoro-block, polar sp3 solubilizers, and LPAR1 carboxylate α-shielding against UGT acyl-glucuronidation) with strict target isolation and top-6 MPO selection.`
+      : `Derives bioisosteric edits directly from ${baseShort} (CH->N aza-scan, fluoro-block, morpholine/THP solubilizers, and compact QED tuning) with strict target isolation and top-6 MPO selection.`,
+    templates: derivedTemplates,
   };
 }
 
@@ -520,17 +870,49 @@ export function generateMoaGuidedAnalogs(
 ): MoaOptimizationReport {
   const spec = buildTemplatesForTarget(parentEvaluation, target);
   const parentSmiles = parentEvaluation.smiles.trim();
+  const parentParsed = analyzeMolecule(parentSmiles);
+  const parentCanonical = parentParsed.success
+    ? parentParsed.descriptors.canonicalSmiles
+    : parentSmiles;
+
+  // Multi-site parent-preserving medicinal chemistry scan across EVERY modifiable position
+  const multiSiteProposals = scanParentMultiSiteAnalogs(
+    parentCanonical,
+    parentEvaluation.name,
+    target.symbol
+  );
+
+  // Merge multi-site parent-derived proposals FIRST, followed by target-specific mechanism templates
+  const combinedSpecs: AnalogTemplateSpec[] = [
+    ...multiSiteProposals.map((p) => ({
+      suffix: p.suffix,
+      nameZh: p.nameZh,
+      nameEn: p.nameEn,
+      smiles: p.smiles,
+      strategyZh: p.strategyZh,
+      strategyEn: p.strategyEn,
+      editSummaryZh: p.editSummaryZh,
+      editSummaryEn: p.editSummaryEn,
+      isParentDerived: true,
+    })),
+    ...spec.templates.map((t) => ({
+      ...t,
+      isParentDerived: t.isParentDerived ?? t.suffix.startsWith('OPT-'),
+    })),
+  ];
 
   // Filter out any template identical to parent or failing SMILES parser
   const validSpecs: AnalogTemplateSpec[] = [];
-  const seenSmiles = new Set<string>([parentSmiles]);
-  for (const tpl of spec.templates) {
+  const seenSmiles = new Set<string>([parentSmiles, parentCanonical]);
+  for (const tpl of combinedSpecs) {
     const smi = tpl.smiles.trim();
     if (!smi || seenSmiles.has(smi)) continue;
     try {
       const parsed = analyzeMolecule(smi);
       if (!parsed.success || parsed.descriptors.heavyAtomCount < 6) continue;
+      if (seenSmiles.has(parsed.descriptors.canonicalSmiles)) continue;
       seenSmiles.add(smi);
+      seenSmiles.add(parsed.descriptors.canonicalSmiles);
       validSpecs.push(tpl);
     } catch {
       // Skip invalid SMILES gracefully
@@ -561,7 +943,13 @@ export function generateMoaGuidedAnalogs(
     reEvaluatedParent.mechanismProfile?.verdict === 'LIABILITY_VETO' ||
     reEvaluatedParent.mechanismProfile?.verdict === 'MODERATE';
 
-  const analogs: OptimizedAnalogCandidate[] = validSpecs
+  const tierRank: Record<ParetoGainTier, number> = {
+    POSITIVE_GAIN: 0,
+    PARETO_TRADEOFF: 1,
+    SUBOPTIMAL: 2,
+  };
+
+  const allScored: OptimizedAnalogCandidate[] = validSpecs
     .map((tpl, idx) => {
       const id = `${tpl.suffix}-${idx + 1}`;
       const ev = rankedAll.find((e) => e.moleculeId === id);
@@ -571,6 +959,21 @@ export function generateMoaGuidedAnalogs(
       const moaRepaired =
         (parentWasVetoOrWarn && verdict === 'OPTIMAL') ||
         (analogMoaScore >= parentMoaScore + 8 && verdict !== 'LIABILITY_VETO');
+
+      const deltaCompositeScore = round(ev.compositeScore - reEvaluatedParent.compositeScore, 1);
+      const deltaMoaScore = round(analogMoaScore - parentMoaScore, 1);
+      const deltaLogS = round(ev.esol.logS - reEvaluatedParent.esol.logS, 2);
+      const deltaToxRisk = round(
+        ev.tox21.overallRiskScore - reEvaluatedParent.tox21.overallRiskScore,
+        3
+      );
+
+      const pareto = classifyAnalogParetoGain({
+        deltaCompositeScore,
+        deltaMoaScore,
+        deltaLogS,
+        deltaToxRisk,
+      });
 
       let mechanismStatusLabelZh = '机制达标 (OPTIMAL)';
       let mechanismStatusLabelEn = 'MoA Optimal';
@@ -596,11 +999,16 @@ export function generateMoaGuidedAnalogs(
         editSummaryZh: tpl.editSummaryZh,
         editSummaryEn: tpl.editSummaryEn,
         evaluation: ev,
-        deltaCompositeScore: round(ev.compositeScore - reEvaluatedParent.compositeScore, 1),
-        deltaMoaScore: round(analogMoaScore - parentMoaScore, 1),
-        deltaLogS: round(ev.esol.logS - reEvaluatedParent.esol.logS, 2),
-        deltaToxRisk: round(ev.tox21.overallRiskScore - reEvaluatedParent.tox21.overallRiskScore, 3),
+        deltaCompositeScore,
+        deltaMoaScore,
+        deltaLogS,
+        deltaToxRisk,
         moaRepaired,
+        isParentDerived: Boolean(tpl.isParentDerived),
+        paretoTier: pareto.tier,
+        paretoLabelZh: pareto.labelZh,
+        paretoLabelEn: pareto.labelEn,
+        improvedAxes: pareto.improvedAxes,
         mechanismStatusLabelZh,
         mechanismStatusLabelEn,
       };
@@ -608,8 +1016,21 @@ export function generateMoaGuidedAnalogs(
     .filter((item): item is OptimizedAnalogCandidate => item !== null)
     .sort((a, b) => {
       if (a.moaRepaired !== b.moaRepaired) return a.moaRepaired ? -1 : 1;
-      return b.evaluation.compositeScore - a.evaluation.compositeScore;
+      if (tierRank[a.paretoTier] !== tierRank[b.paretoTier]) {
+        return tierRank[a.paretoTier] - tierRank[b.paretoTier];
+      }
+      if (Math.abs(b.evaluation.compositeScore - a.evaluation.compositeScore) >= 0.4) {
+        return b.evaluation.compositeScore - a.evaluation.compositeScore;
+      }
+      if (a.isParentDerived !== b.isParentDerived) return a.isParentDerived ? -1 : 1;
+      return b.deltaLogS - a.deltaLogS;
     });
+
+  // Prefer non-suboptimal (positive gain / Pareto trade-off) variants when enough exist
+  const preferred = allScored.filter(
+    (item) => item.moaRepaired || item.paretoTier !== 'SUBOPTIMAL'
+  );
+  const analogs = (preferred.length >= 3 ? preferred : allScored).slice(0, 6);
 
   return {
     targetId: target.targetId,
@@ -621,6 +1042,10 @@ export function generateMoaGuidedAnalogs(
     bottleneckDetailEn: spec.detailEn,
     analogs,
     repairedCount: analogs.filter((a) => a.moaRepaired).length,
+    positiveGainCount: analogs.filter((a) => a.paretoTier === 'POSITIVE_GAIN').length,
+    paretoTradeoffCount: analogs.filter((a) => a.paretoTier === 'PARETO_TRADEOFF').length,
+    parentDerivedCount: analogs.filter((a) => a.isParentDerived).length,
+    scannedSitesCount: validSpecs.length,
     bestAnalog: analogs[0] ?? null,
   };
 }

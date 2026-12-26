@@ -193,8 +193,15 @@ export const MoaLeadOptimizerCard: React.FC<MoaLeadOptimizerCardProps> = ({
           {/* Diagnosis + Best Analog Before-vs-After KPI Strip */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
             <div className="lg:col-span-5 bg-blue-50/60 border border-blue-200 rounded-lg p-3.5 space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-blue-800">
-                {locale === 'en' ? 'Clinical Mechanism Bottleneck Diagnosis' : '临床机制瓶颈诊断'}
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-blue-800">
+                  {locale === 'en' ? 'Clinical Mechanism Bottleneck Diagnosis' : '临床机制瓶颈诊断'}
+                </div>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-blue-200 text-blue-800">
+                  {locale === 'en'
+                    ? `${activeReport.scannedSitesCount} sites scanned`
+                    : `实算扫描 ${activeReport.scannedSitesCount} 位点`}
+                </span>
               </div>
               <div className="text-xs font-semibold text-slate-900">
                 {locale === 'en' ? activeReport.bottleneckTitleEn : activeReport.bottleneckTitleZh}
@@ -202,6 +209,23 @@ export const MoaLeadOptimizerCard: React.FC<MoaLeadOptimizerCardProps> = ({
               <p className="text-[11px] text-slate-600 leading-relaxed">
                 {locale === 'en' ? activeReport.bottleneckDetailEn : activeReport.bottleneckDetailZh}
               </p>
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
+                  {locale === 'en'
+                    ? `Positive Gain: ${activeReport.positiveGainCount}`
+                    : `正向增益: ${activeReport.positiveGainCount}`}
+                </span>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800">
+                  {locale === 'en'
+                    ? `Pareto Trade-off: ${activeReport.paretoTradeoffCount}`
+                    : `帕累托权衡: ${activeReport.paretoTradeoffCount}`}
+                </span>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700">
+                  {locale === 'en'
+                    ? `Parent-Derived: ${activeReport.parentDerivedCount}/${activeReport.analogs.length}`
+                    : `母核衍生: ${activeReport.parentDerivedCount}/${activeReport.analogs.length}`}
+                </span>
+              </div>
             </div>
 
             {activeReport.bestAnalog && (
@@ -346,8 +370,26 @@ export const MoaLeadOptimizerCard: React.FC<MoaLeadOptimizerCardProps> = ({
                   return (
                     <tr key={analog.id} className="hover:bg-slate-50">
                       <td className="py-2.5 px-3 max-w-[340px]">
-                        <div className="font-semibold text-slate-900">
-                          {locale === 'en' ? analog.nameEn : analog.nameZh}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-slate-900">
+                            {locale === 'en' ? analog.nameEn : analog.nameZh}
+                          </span>
+                          <span
+                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                              analog.paretoTier === 'POSITIVE_GAIN'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200 font-semibold'
+                                : analog.paretoTier === 'PARETO_TRADEOFF'
+                                  ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                  : 'bg-slate-50 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {locale === 'en' ? analog.paretoLabelEn : analog.paretoLabelZh}
+                          </span>
+                          {analog.isParentDerived && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                              {locale === 'en' ? 'Parent-Core' : '母核保真'}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-blue-700 font-medium mt-0.5">
                           {locale === 'en' ? analog.strategyEn : analog.strategyZh}

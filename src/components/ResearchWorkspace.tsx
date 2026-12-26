@@ -1,16 +1,26 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Bot,
   ChevronLeft,
   ChevronRight,
+  Columns3,
+  Compass,
+  Dna,
   Download,
   FileDown,
   FileSpreadsheet,
   Filter,
+  FlaskConical,
+  LayoutGrid,
+  Minimize2,
+  Pencil,
   Plus,
+  Presentation,
   Save,
   Scissors,
   Search,
+  SlidersHorizontal,
   Trash2,
   Upload,
   X,
@@ -39,11 +49,21 @@ import {
 } from '../scientific/v122Engine';
 import type { VhtsInputCompound, VhtsScreeningResult } from '../scientific/v117Engine';
 import { BatchImportPanel } from './BatchImportPanel';
+import { CustomTargetOnboardingModal } from './CustomTargetOnboardingModal';
+import { LibrarySanitizerModal } from './LibrarySanitizerModal';
 import { LiveBiomedLookup } from './LiveBiomedLookup';
 import { LiveBioDatabasesCard } from './LiveBioDatabasesCard';
 import { MoaLeadOptimizerCard } from './MoaLeadOptimizerCard';
+import { MultiMoleculeCompareModal } from './MultiMoleculeCompareModal';
 import { TargetMechanismKineticsCard } from './TargetMechanismKineticsCard';
 import { VhtsFunnelCard, type LiftedVhtsSession } from './VhtsFunnelCard';
+import type { CopilotAction } from '../scientific/medchemCopilotEngine';
+import {
+  applyMultiAxisCandidateFilter,
+  DEFAULT_MULTI_AXIS_FILTER,
+  isMultiAxisFilterActive,
+  type MultiAxisFilterCriteria,
+} from '../scientific/candidateFilterEngine';
 import { downloadResearchDossierXlsx } from '../scientific/xlsxExport';
 import type { WetLabMeasurement } from '../scientific/dmtaEngine';
 import {
@@ -64,6 +84,8 @@ import type {
   ResearchProjectRun,
   ResearchTaskFlags,
 } from '../scientific/types';
+import type { TppRuleProfile } from '../scientific/v130PortfolioElnEngine';
+import { TppRuleProfileBar } from './TppRuleProfileBar';
 
 interface ResearchWorkspaceProps {
   selectedTarget: ProteinTarget;
@@ -107,6 +129,16 @@ interface ResearchWorkspaceProps {
   }) => { result: VhtsScreeningResult; durationMs: number; syncedCount: number };
   onRestoreDefaultCandidates?: () => void;
   wetLabMeasurements?: WetLabMeasurement[];
+  viewDensity?: 'concise' | 'expert';
+  onToggleViewDensity?: () => void;
+  onOpenBoardroomDeck?: () => void;
+  onOpenCopilot?: () => void;
+  onOpenGuidedTour?: () => void;
+  copilotCommand?: { id: number; action: CopilotAction } | null;
+  activeTppProfile?: TppRuleProfile;
+  customTppProfiles?: TppRuleProfile[];
+  onSelectTppProfile?: (profileId: string) => void;
+  onSaveCustomTppProfile?: (profile: TppRuleProfile) => void;
 }
 
 export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
@@ -140,6 +172,16 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
   onRunVhtsScreening,
   onRestoreDefaultCandidates,
   wetLabMeasurements = [],
+  viewDensity = 'expert',
+  onToggleViewDensity,
+  onOpenBoardroomDeck,
+  onOpenCopilot,
+  onOpenGuidedTour,
+  copilotCommand,
+  activeTppProfile,
+  customTppProfiles = [],
+  onSelectTppProfile,
+  onSaveCustomTppProfile,
 }) => {
   const { locale, t } = useI18n();
   const adv = ADVANCED_TRANSLATIONS[locale];
@@ -153,11 +195,41 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
   const [candidateSearch, setCandidateSearch] = useState('');
   const [candidateFilter, setCandidateFilter] = useState<CandidateQuickFilter>('ALL');
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<Set<string>>(() => new Set());
-  const [candidatePageSize, setCandidatePageSize] = useState<'all' | 50 | 100>('all');
+  const [candidatePageSize, setCandidatePageSize] = useState<'all' | 25 | 50 | 100>('all');
   const [candidatePage, setCandidatePage] = useState(1);
   const [rankingPageSize, setRankingPageSize] = useState<25 | 50 | 100 | 'all'>(25);
   const [rankingPage, setRankingPage] = useState(1);
+  const [customTargetModalOpen, setCustomTargetModalOpen] = useState(false);
+  const [multiFilterOpen, setMultiFilterOpen] = useState(false);
+  const [multiFilter, setMultiFilter] = useState<MultiAxisFilterCriteria>(DEFAULT_MULTI_AXIS_FILTER);
+  const [multiCompareOpen, setMultiCompareOpen] = useState(false);
+  const [sanitizerOpen, setSanitizerOpen] = useState(false);
+  const [expandConciseExtras, setExpandConciseExtras] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!copilotCommand) return;
+    const { action } = copilotCommand;
+    if (action.type === 'apply_filter') {
+      setMultiFilter((prev) => ({ ...prev, ...action.criteria }));
+      setMultiFilterOpen(true);
+      setCandidatePage(1);
+      setSnapshotNotice({
+        kind: 'ok',
+        msg: locale === 'en' ? `Copilot applied filter: ${action.label}` : `AI 副驾驶已执行筛选：${action.label}`,
+      });
+    } else if (action.type === 'reset_filter') {
+      setMultiFilter(DEFAULT_MULTI_AXIS_FILTER);
+      setCandidatePage(1);
+    } else if (action.type === 'open_compare') {
+      if (action.moleculeIds && action.moleculeIds.length >= 2) {
+        setSelectedCandidateIds(new Set(action.moleculeIds));
+      }
+      setMultiCompareOpen(true);
+    } else if (action.type === 'open_sanitizer') {
+      setSanitizerOpen(true);
+    }
+  }, [copilotCommand, locale]);
 
   const evaluationLookup = useMemo(
     () => buildEvaluationLookup(currentRun.evaluations),
@@ -169,7 +241,7 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
     [candidates, currentRun.evaluations]
   );
 
-  const filteredCandidates = useMemo(
+  const baseFilteredCandidates = useMemo(
     () =>
       filterCandidatesByTriage(
         candidates,
@@ -181,6 +253,13 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
     [candidates, currentRun.evaluations, candidateFilter, candidateSearch, locale]
   );
 
+  const multiFilterActive = useMemo(() => isMultiAxisFilterActive(multiFilter), [multiFilter]);
+
+  const filteredCandidates = useMemo(
+    () => applyMultiAxisCandidateFilter(baseFilteredCandidates, multiFilter),
+    [baseFilteredCandidates, multiFilter]
+  );
+
   const activeSelectedIds = useMemo(() => {
     const valid = new Set(candidates.map((c) => c.id));
     const next = new Set<string>();
@@ -189,6 +268,21 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
     }
     return next;
   }, [candidates, selectedCandidateIds]);
+
+  const comparedEvaluations = useMemo(() => {
+    if (activeSelectedIds.size >= 2) {
+      return candidates
+        .filter((c) => activeSelectedIds.has(c.id))
+        .map((c) => evaluationLookup.get(c.id))
+        .filter((ev): ev is NonNullable<typeof ev> => Boolean(ev))
+        .slice(0, 5);
+    }
+    const fromFiltered = filteredCandidates
+      .map((entry) => entry.evaluation)
+      .filter((ev): ev is NonNullable<typeof ev> => Boolean(ev))
+      .slice(0, 3);
+    return fromFiltered.length >= 2 ? fromFiltered : currentRun.evaluations.slice(0, 3);
+  }, [activeSelectedIds, candidates, evaluationLookup, filteredCandidates, currentRun.evaluations]);
 
   const toggleSelectCandidate = (id: string) => {
     setSelectedCandidateIds((prev) => {
@@ -492,6 +586,27 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
             <span>{locale === 'en' ? 'Excel (.xlsx)' : '导出 Excel (.xlsx)'}</span>
           </button>
+          {onOpenBoardroomDeck && (
+            <button
+              type="button"
+              data-testid="open-boardroom-deck-btn"
+              onClick={onOpenBoardroomDeck}
+              className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Presentation className="w-3.5 h-3.5 text-sky-400" />
+              <span>{locale === 'en' ? 'Boardroom PDF' : '立项 PPT / PDF'}</span>
+            </button>
+          )}
+          {onToggleViewDensity && (
+            <button
+              type="button"
+              onClick={onToggleViewDensity}
+              className="md:hidden h-9 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md cursor-pointer whitespace-nowrap"
+            >
+              {viewDensity === 'concise' ? <Minimize2 className="w-3.5 h-3.5" /> : <LayoutGrid className="w-3.5 h-3.5" />}
+              <span>{viewDensity === 'concise' ? '精简视图' : '专家视图'}</span>
+            </button>
+          )}
           <button
             type="button"
             data-testid="session-export-json-btn"
@@ -558,6 +673,17 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
         </div>
       )}
 
+      {/* v1.30.0: Custom Corporate TPP Rule Engine & Live Compliance Strip */}
+      {activeTppProfile && onSelectTppProfile && onSaveCustomTppProfile && (
+        <TppRuleProfileBar
+          evaluations={currentRun.evaluations}
+          activeProfile={activeTppProfile}
+          customProfiles={customTppProfiles}
+          onSelectProfile={onSelectTppProfile}
+          onSaveCustomProfile={onSaveCustomTppProfile}
+        />
+      )}
+
       {/* Asymmetric Split Scientific Console */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Control & Parameter Column */}
@@ -577,12 +703,23 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <label
-                htmlFor="target-select"
-                className="block text-xs font-medium text-slate-700"
-              >
-                {t.workspace.selectTargetLabel}
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="target-select"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  {t.workspace.selectTargetLabel}
+                </label>
+                <button
+                  type="button"
+                  data-testid="custom-target-open-btn"
+                  onClick={() => setCustomTargetModalOpen(true)}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:text-blue-800 hover:underline cursor-pointer"
+                >
+                  <Dna className="w-3 h-3" />
+                  <span>{locale === 'en' ? '+ New Custom Target' : '+ 自定义新靶点建项'}</span>
+                </button>
+              </div>
               <select
                 id="target-select"
                 value={locTarget.targetId}
@@ -751,7 +888,93 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
+                  {onOpenCopilot && (
+                    <button
+                      type="button"
+                      data-testid="workspace-open-copilot-btn"
+                      onClick={onOpenCopilot}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-medium cursor-pointer"
+                    >
+                      <Bot className="w-3 h-3" />
+                      <span>{locale === 'en' ? 'Copilot' : 'AI 副驾驶'}</span>
+                    </button>
+                  )}
+                  {onOpenGuidedTour && (
+                    <button
+                      type="button"
+                      data-testid="workspace-guided-tour-btn"
+                      onClick={onOpenGuidedTour}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 font-medium cursor-pointer"
+                    >
+                      <Compass className="w-3 h-3" />
+                      <span>{locale === 'en' ? '60s Tour' : '60s 导览'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="open-library-sanitizer-btn"
+                    onClick={() => setSanitizerOpen(true)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 font-medium cursor-pointer"
+                  >
+                    <FlaskConical className="w-3 h-3" />
+                    <span>{locale === 'en' ? 'Sanitize' : '清洗脱盐'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="multi-axis-filter-toggle"
+                    onClick={() => setMultiFilterOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-medium cursor-pointer ${
+                      multiFilterActive || multiFilterOpen
+                        ? 'bg-blue-700 text-white border-blue-700'
+                        : 'border-slate-200 bg-white hover:bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                    <span>{locale === 'en' ? 'Funnel' : '多维筛选'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="open-multi-compare-btn"
+                    onClick={() => setMultiCompareOpen(true)}
+                    disabled={comparedEvaluations.length < 2}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 disabled:opacity-40 text-blue-800 font-medium cursor-pointer"
+                  >
+                    <Columns3 className="w-3 h-3" />
+                    <span>
+                      {locale === 'en'
+                        ? `Compare (${activeSelectedIds.size >= 2 ? Math.min(5, activeSelectedIds.size) : comparedEvaluations.length})`
+                        : `雷达对比 (${activeSelectedIds.size >= 2 ? Math.min(5, activeSelectedIds.size) : comparedEvaluations.length})`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="export-filtered-xlsx-btn"
+                    onClick={() => {
+                      const subset = getExportSubset();
+                      const subsetEvals = subset
+                        .map((c) => evaluationLookup.get(c.id))
+                        .filter((ev): ev is NonNullable<typeof ev> => Boolean(ev));
+                      if (subsetEvals.length === 0) return;
+                      const fname = downloadResearchDossierXlsx({
+                        run: { ...currentRun, evaluations: subsetEvals },
+                        researchGoal: `${researchGoal} [Filtered Subset: ${subsetEvals.length}]`,
+                        wetLabMeasurements,
+                      });
+                      setSnapshotNotice({
+                        kind: 'ok',
+                        msg:
+                          locale === 'en'
+                            ? `Exported ${subsetEvals.length} filtered candidates (${fname})`
+                            : `已导出当前筛选的 ${subsetEvals.length} 条子集 Excel：${fname}`,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-medium cursor-pointer"
+                    title={locale === 'en' ? 'Export filtered subset to Excel' : '导出当前筛选子集 Excel'}
+                  >
+                    <FileSpreadsheet className="w-3 h-3" />
+                    <span>XLSX</span>
+                  </button>
                   <button
                     type="button"
                     data-testid="export-subset-csv-btn"
@@ -774,6 +997,135 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* Multi-Axis Quantitative Funnel Filter Panel */}
+              {multiFilterOpen && (
+                <div
+                  data-testid="multi-axis-filter-panel"
+                  className="bg-blue-50/40 border border-blue-200 rounded-lg p-3 space-y-2.5 text-[11px]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-blue-950">
+                      {locale === 'en'
+                        ? `Multi-Axis Funnel (${filteredCandidates.length} / ${candidates.length} matched)`
+                        : `多条件组合漏斗筛选（当前命中 ${filteredCandidates.length} / ${candidates.length} 条）`}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="multi-axis-filter-reset"
+                      onClick={() => {
+                        setMultiFilter(DEFAULT_MULTI_AXIS_FILTER);
+                        setCandidatePage(1);
+                      }}
+                      className="text-blue-700 hover:underline font-medium cursor-pointer"
+                    >
+                      {locale === 'en' ? 'Reset' : '重置条件'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-2 font-mono tabular-nums">
+                    <label className="space-y-0.5">
+                      <div className="flex justify-between text-slate-700">
+                        <span>MW ≤</span>
+                        <span className="font-semibold text-blue-800">{multiFilter.maxMw} Da</span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="filter-slider-mw"
+                        min={220}
+                        max={700}
+                        step={10}
+                        value={multiFilter.maxMw}
+                        onChange={(e) => {
+                          setMultiFilter((f) => ({ ...f, maxMw: Number(e.target.value) }));
+                          setCandidatePage(1);
+                        }}
+                        className="w-full accent-blue-700 cursor-pointer"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <div className="flex justify-between text-slate-700">
+                        <span>LogS ≥</span>
+                        <span className="font-semibold text-blue-800">{multiFilter.minLogS.toFixed(1)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="filter-slider-logs"
+                        min={-7.5}
+                        max={-1.0}
+                        step={0.5}
+                        value={multiFilter.minLogS}
+                        onChange={(e) => {
+                          setMultiFilter((f) => ({ ...f, minLogS: Number(e.target.value) }));
+                          setCandidatePage(1);
+                        }}
+                        className="w-full accent-blue-700 cursor-pointer"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <div className="flex justify-between text-slate-700">
+                        <span>Tox21 ≤</span>
+                        <span className="font-semibold text-blue-800">{multiFilter.maxToxPct}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="filter-slider-tox"
+                        min={15}
+                        max={100}
+                        step={5}
+                        value={multiFilter.maxToxPct}
+                        onChange={(e) => {
+                          setMultiFilter((f) => ({ ...f, maxToxPct: Number(e.target.value) }));
+                          setCandidatePage(1);
+                        }}
+                        className="w-full accent-blue-700 cursor-pointer"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <div className="flex justify-between text-slate-700">
+                        <span>MoA ≥</span>
+                        <span className="font-semibold text-blue-800">{multiFilter.minMoaScore}</span>
+                      </div>
+                      <input
+                        type="range"
+                        data-testid="filter-slider-moa"
+                        min={0}
+                        max={90}
+                        step={5}
+                        value={multiFilter.minMoaScore}
+                        onChange={(e) => {
+                          setMultiFilter((f) => ({ ...f, minMoaScore: Number(e.target.value) }));
+                          setCandidatePage(1);
+                        }}
+                        className="w-full accent-blue-700 cursor-pointer"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex items-center justify-between pt-1 border-t border-blue-200/70">
+                    <span className="text-slate-700 font-sans">
+                      {locale === 'en' ? 'Max Lipinski Violations:' : 'Lipinski 最大违背数：'}
+                    </span>
+                    <div className="inline-flex items-center gap-1">
+                      {[0, 1, 2, 4].map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => {
+                            setMultiFilter((f) => ({ ...f, maxLipinskiViolations: v }));
+                            setCandidatePage(1);
+                          }}
+                          className={`px-2 py-0.5 rounded font-mono border cursor-pointer ${
+                            multiFilter.maxLipinskiViolations === v
+                              ? 'bg-blue-700 text-white border-blue-700'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {v === 4 ? (locale === 'en' ? 'Any' : '不限') : `≤${v}`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {candidates.length > 8 && (
@@ -817,7 +1169,7 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
                   value={String(candidatePageSize)}
                   onChange={(e) => {
                     const val = e.target.value;
-                    setCandidatePageSize(val === 'all' ? 'all' : (Number(val) as 50 | 100));
+                    setCandidatePageSize(val === 'all' ? 'all' : (Number(val) as 25 | 50 | 100));
                     setCandidatePage(1);
                   }}
                   className="h-8 px-2 text-[11px] font-mono bg-white border border-slate-200 rounded-md text-slate-700"
@@ -829,6 +1181,7 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
                         ? `Show all (${filteredCandidates.length})`
                         : `全部显示 (${filteredCandidates.length})`}
                   </option>
+                  <option value="25">25 / {locale === 'en' ? 'page' : '页'}</option>
                   <option value="50">50 / {locale === 'en' ? 'page' : '页'}</option>
                   <option value="100">100 / {locale === 'en' ? 'page' : '页'}</option>
                 </select>
@@ -1256,7 +1609,27 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
                   {t.workspace.rankingSubtitle}
                 </p>
               </div>
-              <div className="flex items-center gap-4 text-xs font-medium">
+              <div className="flex flex-wrap items-center gap-3 text-xs font-medium">
+                {currentRun.evaluations[0] && (
+                  <button
+                    type="button"
+                    data-testid="workspace-open-sketcher-btn"
+                    onClick={() =>
+                      onInspectMolecule(
+                        currentRun.evaluations[0].smiles,
+                        localizeCandidateName(
+                          currentRun.evaluations[0].moleculeId,
+                          currentRun.evaluations[0].name,
+                          locale
+                        )
+                      )
+                    }
+                    className="inline-flex items-center gap-1 text-teal-700 hover:underline cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    <span>{locale === 'en' ? '2D Sketcher' : '2D 画板微调'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onNavigateTab('predictions')}
@@ -1458,20 +1831,102 @@ export const ResearchWorkspace: React.FC<ResearchWorkspaceProps> = ({
         />
       )}
 
-      {/* Live External Biomedical Databases (AlphaFold DB & PubMed) */}
-      <LiveBioDatabasesCard target={selectedTarget} />
+      {/* Secondary Deep-Dive Panels (Collapsed cleanly in Concise Executive View) */}
+      {viewDensity === 'concise' && !expandConciseExtras ? (
+        <div
+          data-testid="concise-mode-banner"
+          className="bg-teal-50/70 border border-teal-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div className="text-teal-950">
+            <strong className="font-semibold">
+              {locale === 'en' ? 'Concise Executive View Active: ' : '当前处于「精简核心视图」：'}
+            </strong>
+            <span>
+              {locale === 'en'
+                ? 'Live external databases & 300-SMILES vHTS chemical space map are collapsed for clean scanning.'
+                : '已自动折叠实时外部生物数据库与百级分子 vHTS 化学空间聚类图，聚焦核心候选决策。'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="concise-expand-extras-btn"
+              onClick={() => setExpandConciseExtras(true)}
+              className="px-3 py-1.5 rounded-md bg-white hover:bg-teal-100 text-teal-800 border border-teal-300 font-semibold cursor-pointer"
+            >
+              {locale === 'en' ? 'Expand Secondary Panels' : '临时展开扩展模块'}
+            </button>
+            {onToggleViewDensity && (
+              <button
+                type="button"
+                onClick={onToggleViewDensity}
+                className="px-3 py-1.5 rounded-md bg-teal-700 hover:bg-teal-800 text-white font-semibold cursor-pointer"
+              >
+                {locale === 'en' ? 'Switch to Full Expert' : '切换专家全量视图'}
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Live External Biomedical Databases (AlphaFold DB & PubMed) */}
+          <LiveBioDatabasesCard target={selectedTarget} />
 
-      {/* v1.17.0+: Batch Virtual HTS Funnel & 2D Chemical Space Scaffold Map (Bi-directionally Linked) */}
-      <VhtsFunnelCard
+          {/* v1.17.0+: Batch Virtual HTS Funnel & 2D Chemical Space Scaffold Map (Bi-directionally Linked) */}
+          <VhtsFunnelCard
+            target={selectedTarget}
+            allTargets={allDropdownTargets}
+            onChangeTarget={onChangeTarget}
+            vhtsSession={vhtsSession}
+            onRunVhtsScreening={onRunVhtsScreening}
+            onRestoreDefaultCandidates={onRestoreDefaultCandidates}
+            onAddCandidate={onAddCandidate}
+            onPinMolecule={onPinMolecule}
+            pinnedSmilesSet={pinnedSmilesSet}
+          />
+        </>
+      )}
+
+      {/* Custom Target Onboarding Modal */}
+      <CustomTargetOnboardingModal
+        isOpen={customTargetModalOpen}
+        onClose={() => setCustomTargetModalOpen(false)}
+        onCreateTarget={(newTarget) => {
+          onLoadLiveTarget(newTarget);
+          setSnapshotNotice({
+            kind: 'ok',
+            msg:
+              locale === 'en'
+                ? `Created & activated custom target ${newTarget.symbol} (${newTarget.uniprotId} / PDB ${newTarget.pdbId})`
+                : `已一键新建并切换至自定义靶点 ${newTarget.symbol}（UniProt ${newTarget.uniprotId} / PDB ${newTarget.pdbId}）`,
+          });
+        }}
+      />
+
+      {/* Side-by-Side Multi-Molecule Radar Comparison Modal */}
+      <MultiMoleculeCompareModal
+        isOpen={multiCompareOpen}
+        onClose={() => setMultiCompareOpen(false)}
+        evaluations={comparedEvaluations}
         target={selectedTarget}
-        allTargets={allDropdownTargets}
-        onChangeTarget={onChangeTarget}
-        vhtsSession={vhtsSession}
-        onRunVhtsScreening={onRunVhtsScreening}
-        onRestoreDefaultCandidates={onRestoreDefaultCandidates}
-        onAddCandidate={onAddCandidate}
-        onPinMolecule={onPinMolecule}
-        pinnedSmilesSet={pinnedSmilesSet}
+        currentRun={currentRun}
+        researchGoal={researchGoal}
+      />
+
+      {/* v1.27.0: Real Chemical Library Batch Sanitizer (Salt Stripping, Deduplication, PAINS/Brenk) */}
+      <LibrarySanitizerModal
+        open={sanitizerOpen}
+        onClose={() => setSanitizerOpen(false)}
+        onImportCleanCandidates={(cleanItems) => {
+          onBatchImportCandidates(cleanItems);
+          setSnapshotNotice({
+            kind: 'ok',
+            msg:
+              locale === 'en'
+                ? `Sanitized & imported ${cleanItems.length} clean molecules into candidate pool.`
+                : `已完成脱盐去重并一键导入 ${cleanItems.length} 个洁净候选分子至工作台。`,
+          });
+        }}
       />
     </div>
   );

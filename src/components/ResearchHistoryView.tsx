@@ -43,6 +43,9 @@ import {
 } from '../scientific/leadOptimization';
 import { ProgramPipelineCard } from './ProgramPipelineCard';
 import { PortfolioMatrixCard } from './PortfolioMatrixCard';
+import { PortfolioHeadToHeadCard } from './PortfolioHeadToHeadCard';
+import { DmtaCollaborationKanbanCard } from './DmtaCollaborationKanbanCard';
+import { PortfolioDecisionCockpitCard } from './PortfolioDecisionCockpitCard';
 import type {
   PipelineDecision,
   PipelineStage,
@@ -81,9 +84,11 @@ interface ResearchHistoryViewProps {
     }
   ) => Promise<void>;
   onArchivePipelineItem?: (itemId: string) => Promise<void>;
+  onLoadPipelineToWorkspace?: (item: ProgramPipelineCandidate) => void;
   guestLabel?: string;
   wetLabMeasurements?: WetLabMeasurement[];
   onPreviewShareId?: (shareId: string) => void;
+  isAdmin?: boolean;
 }
 
 const LIVE_RUN_ID = '__LIVE_CURRENT_RUN__';
@@ -113,9 +118,11 @@ export const ResearchHistoryView: React.FC<ResearchHistoryViewProps> = ({
   onPromoteActiveLead,
   onUpdatePipelineItem,
   onArchivePipelineItem,
+  onLoadPipelineToWorkspace,
   guestLabel = '',
   wetLabMeasurements = [],
   onPreviewShareId,
+  isAdmin = false,
 }) => {
   const { locale } = useI18n();
   const adv = ADVANCED_TRANSLATIONS[locale];
@@ -143,6 +150,11 @@ export const ResearchHistoryView: React.FC<ResearchHistoryViewProps> = ({
   const [shareTargetRunId, setShareTargetRunId] = useState<string>(LIVE_RUN_ID);
   const [shareDecisionDraft, setShareDecisionDraft] = useState<GovernanceDecision>('GO');
   const [shareRationaleDraft, setShareRationaleDraft] = useState<string>('');
+  const [shareRedactedDraft, setShareRedactedDraft] = useState<boolean>(true);
+  const [shareWatermarkDraft, setShareWatermarkDraft] = useState<string>(
+    'CONFIDENTIAL · BD DUE DILIGENCE'
+  );
+  const [shareExpiryDaysDraft, setShareExpiryDaysDraft] = useState<number>(7);
   const [isCreatingShare, setIsCreatingShare] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [copiedShareId, setCopiedShareId] = useState<string | null>(null);
@@ -427,6 +439,9 @@ export const ResearchHistoryView: React.FC<ResearchHistoryViewProps> = ({
         </div>
       </div>
 
+      {/* v1.30.0: Cross-Target Portfolio Head-to-Head Matrix (2-4 target programs side by side) */}
+      <PortfolioHeadToHeadCard savedRuns={savedRuns} currentRun={currentRun} />
+
       {/* v1.15.0: Cloud Program Pipeline Workspace (Hit -> Lead -> PCC -> Pre-IND) */}
       {onUpdatePipelineItem && onArchivePipelineItem && (
         <ProgramPipelineCard
@@ -434,8 +449,18 @@ export const ResearchHistoryView: React.FC<ResearchHistoryViewProps> = ({
           user={user}
           onSignInGoogle={onSignInGoogle}
           onPromoteActiveLead={onPromoteActiveLead}
+          onLoadToWorkspace={onLoadPipelineToWorkspace}
           onUpdateItem={onUpdatePipelineItem}
           onArchiveItem={onArchivePipelineItem}
+        />
+      )}
+
+      {/* v1.27.0: Collaborative Molecule Tags, Threaded Review Comments & DMTA Kanban */}
+      {currentRun && (
+        <DmtaCollaborationKanbanCard
+          user={user}
+          isAdmin={isAdmin}
+          currentRun={currentRun}
         />
       )}
 
@@ -466,6 +491,28 @@ export const ResearchHistoryView: React.FC<ResearchHistoryViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* v1.32.0 + v1.33.0: Cross-Program Portfolio Decision Cockpit (Persistent Governance & Audit Trail) */}
+      <PortfolioDecisionCockpitCard
+        runs={
+          savedRuns.length > 0
+            ? savedRuns
+            : currentRun
+              ? [
+                  buildSavedRunFromActive(
+                    currentRun,
+                    researchGoal ?? '',
+                    locale,
+                    user?.uid ?? 'guest',
+                    'local'
+                  ),
+                ]
+              : []
+        }
+        locale={locale}
+        reviewerLabel={user?.email || user?.displayName || guestLabel || 'Lead Researcher'}
+        onUpdateRunMetadata={onUpdateRunMetadata}
+      />
 
       {/* Standardized JSON Project Bundle Export / Import Bar */}
       <section
@@ -653,6 +700,9 @@ export const ResearchHistoryView: React.FC<ResearchHistoryViewProps> = ({
                       run: sourceRun,
                       governanceDecision: shareDecisionDraft,
                       decisionRationale: shareRationaleDraft.trim(),
+                      redactedSmiles: shareRedactedDraft,
+                      watermarkText: shareWatermarkDraft.trim(),
+                      expiresInDays: shareExpiryDaysDraft > 0 ? shareExpiryDaysDraft : null,
                     }),
                   });
                   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -666,8 +716,8 @@ export const ResearchHistoryView: React.FC<ResearchHistoryViewProps> = ({
                   ]);
                   setShareFeedback(
                     locale === 'en'
-                      ? `Created revocable read-only link ${data.shareId}`
-                      : `已生成可撤销只读审评链接：${data.shareId}`
+                      ? `Created revocable ${data.snapshot.redactedSmiles ? 'redacted BD ' : ''}read-only link ${data.shareId}`
+                      : `已生成${data.snapshot.redactedSmiles ? '脱敏 BD ' : ''}可撤销只读审评链接：${data.shareId}`
                   );
                 } catch {
                   setShareFeedback(
@@ -684,6 +734,63 @@ export const ResearchHistoryView: React.FC<ResearchHistoryViewProps> = ({
               <Link2 className="w-3.5 h-3.5" />
               <span>{isCreatingShare ? '...' : locale === 'en' ? 'Create Link' : '生成只读链接'}</span>
             </button>
+          </div>
+        </div>
+
+        {/* v1.34.0 BD Data Room Controls: Structure Redaction, Diagonal Watermark & Expiry */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center bg-slate-50 border border-slate-200 rounded-md px-3 py-2.5">
+          <label className="lg:col-span-4 inline-flex items-center gap-2 text-xs text-slate-800 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              data-testid="share-redacted-toggle"
+              checked={shareRedactedDraft}
+              onChange={(e) => setShareRedactedDraft(e.target.checked)}
+              className="w-3.5 h-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+            />
+            <span className="font-medium">
+              {locale === 'en'
+                ? 'BD Redacted Mode (mask SMILES server-side)'
+                : 'BD 脱敏数据室（服务端隐藏 SMILES 结构）'}
+            </span>
+          </label>
+
+          <div className="lg:col-span-5 flex items-center gap-2">
+            <label
+              htmlFor="share-watermark-input"
+              className="text-[11px] font-medium text-slate-600 shrink-0"
+            >
+              {locale === 'en' ? 'Watermark' : '只读水印'}
+            </label>
+            <input
+              id="share-watermark-input"
+              data-testid="share-watermark-input"
+              type="text"
+              maxLength={80}
+              value={shareWatermarkDraft}
+              onChange={(e) => setShareWatermarkDraft(e.target.value)}
+              placeholder="CONFIDENTIAL · BD DUE DILIGENCE"
+              className="flex-1 h-7 px-2 text-[11px] font-mono bg-white border border-slate-300 rounded text-slate-800"
+            />
+          </div>
+
+          <div className="lg:col-span-3 flex items-center gap-2">
+            <label
+              htmlFor="share-expiry-select"
+              className="text-[11px] font-medium text-slate-600 shrink-0"
+            >
+              {locale === 'en' ? 'Expiry' : '有效期'}
+            </label>
+            <select
+              id="share-expiry-select"
+              data-testid="share-expiry-select"
+              value={shareExpiryDaysDraft}
+              onChange={(e) => setShareExpiryDaysDraft(Number(e.target.value))}
+              className="flex-1 h-7 px-2 text-[11px] bg-white border border-slate-300 rounded text-slate-800"
+            >
+              <option value={7}>{locale === 'en' ? '7 days' : '7 天后自动失效'}</option>
+              <option value={30}>{locale === 'en' ? '30 days' : '30 天后自动失效'}</option>
+              <option value={0}>{locale === 'en' ? 'No expiry' : '长期有效（可随时撤销）'}</option>
+            </select>
           </div>
         </div>
 
@@ -739,6 +846,16 @@ export const ResearchHistoryView: React.FC<ResearchHistoryViewProps> = ({
                             ? 'REVOKED'
                             : '已撤销'}
                       </span>
+                      {item.redactedSmiles && (
+                        <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border bg-amber-50 text-amber-800 border-amber-200">
+                          {locale === 'en' ? 'BD REDACTED' : 'BD 脱敏'}
+                        </span>
+                      )}
+                      {item.expiresAtIso && (
+                        <span className="text-[10px] font-mono text-slate-500">
+                          {locale === 'en' ? 'Exp:' : '有效期至'} {item.expiresAtIso.slice(0, 10)}
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] font-mono text-slate-500 truncate max-w-[460px]">
                       {shareUrl}

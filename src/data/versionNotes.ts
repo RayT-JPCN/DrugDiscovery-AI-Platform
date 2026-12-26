@@ -1,6 +1,6 @@
 import type { Locale } from '../i18n/types';
 
-export const APP_VERSION = 'v1.25.0';
+export const APP_VERSION = 'v1.36.0';
 
 export type ReleaseCategory = 'science' | 'targets' | 'platform' | 'ui';
 export type ChangeKind = 'added' | 'enhanced' | 'validated';
@@ -32,15 +32,886 @@ export const PRODUCT_NAV_LABEL: Record<Locale, string> = {
 
 export const VERSION_UP_NOTES: VersionReleaseNote[] = [
   {
+    version: 'v1.36.0',
+    date: '2026-12-25',
+    timestamp: '2026-12-25 19:20 PST',
+    releaseType: 'Minor',
+    category: 'platform',
+    tag: {
+      zh: '最新版本 · 双模型并行对冲竞速与种子确定性复现、母核全位点帕累托定向改构、跨刷新防丢失与管线 R0→Rk 对照 / SDF+CSV 合成交付包',
+      ja: '最新 · デュアルモデル並列レース＆シード決定論再現・母核マルチサイトパレート改変・リロード復元＆パイプライン R0→Rk 2D比較 / SDF+CSV 合成納品パック',
+      en: 'Latest · Hedged Dual-Model Parallel Race & Seed Determinism, Multi-Site Parent-Preserving Pareto Optimizer, Discovery Refresh Persistence, and Pipeline R0→Rk Comparison / Chemist SDF+CSV Pack',
+    },
+    summary: {
+      zh: '完成 v1.36.0 全链路稳定性与药化交付升级：1）将 Stage 1 靶点挖掘、SSE 从头分子生成与多轮先导进化统一升级为双模型并行对冲竞速（3s 自动开启快速通道）与实时结果缓存，彻底治理超时回退、模板缓存污染及 BRAF/V600E 模板串台；2）研究工作台定向改构器升级为母核保真全位点帕累托扫描，区分正向增益与帕累托权衡；3）AI 新药发现页支持跨刷新（F5）自动恢复全阶段进度与进化轨迹，推入管线直接记录采纳的进化分子（R2）而不清空会话；4）管线卡全面上线来源徽章、指标变化标签、可展开 R0→Rk 双分子 2D 对照、一键回流工作台深度评估及化学家交付包（多分子 SDF + 合成清单 CSV）。',
+      ja: 'Stage 1 標的探索・SSE 新規分子生成・多段階リード進化にデュアルモデル並列レースとライブキャッシュを導入し、タイムアウトやテンプレート混入を根本解消。さらに母核マルチサイトパレート改変、F5 リロード自動復元、パイプラインの来歴バッジ・R0→Rk 2D比較・ワークスペース再読込・SDF/CSV 合成納品パックを一括実装。',
+      en: 'Delivers end-to-end reliability and med-chem delivery upgrades: (1) Unified hedged dual-model parallel race (3s fast hedge) and live-only caching across Stage 1 target discovery, SSE de novo generation, and multi-round lead evolution, eliminating timeouts, fallback cache poisoning, and cross-target BRAF/V600E bleed; (2) Multi-site parent-preserving Pareto scan in the Targeted Lead Optimizer; (3) Cross-refresh (F5) Discovery session persistence and evolved-round pipeline promotion without resetting Stage 1–5; (4) Pipeline provenance badges, collapsible side-by-side R0→Rk 2D comparison, one-click Workspace handoff, and multi-molecule SDF + CSV chemist synthesis packs.',
+    },
+    highlights: {
+      zh: [
+        'Stage 1 靶点挖掘、SSE 从头生成与多轮先导进化全面接入 18s 双模型并行对冲竞速与实时缓存，显著降低超时率。',
+        '修复非 BRAF 靶点改构串台并升级为母核全位点扫描（氮杂扫描/氟封端/极性微调），优先输出正向增益与帕累托权衡改构体。',
+        'AI 新药发现页支持 F5 跨刷新自动恢复 Stage 1–5 与进化轨迹，推入管线自动写入进化分子 Rk 与完整血缘备注且不重置会话。',
+        '研发管线卡新增来源徽章、ΔMPO/FIH/SafetyScreen-8/FTO 指标徽章、R0→Rk 双分子 2D 对照、载入工作台深度评估与 SDF/CSV 一键导出。',
+      ],
+      ja: [
+        'Stage 1・SSE 生成・リード進化に 18 秒デュアルモデル並列レースとライブキャッシュを統合。',
+        'BRAF/V600E 混入を根絶し、母核保真マルチサイトパレート改変スキャンへ刷新。',
+        '発見セッションの F5 リロード自動復元と、進化分子 Rk をそのまま記録するパイプライン昇格を実現。',
+        'パイプラインカードに来歴バッジ・R0→Rk 2D 構造比較・ワークスペース連携・SDF/CSV 納品出力を追加。',
+      ],
+      en: [
+        '18s hedged dual-model parallel race + live-only caching across Stage 1 discovery, SSE de novo, and lead evolution.',
+        'Eliminated cross-target BRAF/V600E bleed and upgraded Lead Optimizer to multi-site parent-preserving Pareto scanning.',
+        'Cross-refresh Discovery session auto-restore and evolved-round (Rk) pipeline promotion without clearing Stage 1–5.',
+        'Pipeline provenance badges, collapsible R0→Rk 2D structure comparison, Workspace handoff, and SDF/CSV chemist delivery pack.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'enhanced',
+        module: 'server.ts / LeadEvolutionPanel / DiscoveryAutopilotView',
+        text: {
+          zh: '上线 reusable 双模型并行对冲竞速（3s fast hedge）与实时结果缓存，修复进化器熔断误触发与回退模板污染种子缓存问题。',
+          ja: 'デュアルモデル並列レースとライブキャッシュを導入し、タイムアウト・サーキットブレーカー誤発火・テンプレート汚染を解消。',
+          en: 'Introduced reusable hedged dual-model parallel race (3s fast hedge) and live-only caching across discovery & evolution APIs.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'moaLeadOptimizer / v137PlatformUpgrades',
+        text: {
+          zh: '修复 LPAR1 等非 BRAF 靶点的 V600E 模板串台，新增母核全位点化学改构扫描与 POSITIVE_GAIN / PARETO_TRADEOFF 分层排序。',
+          ja: '非 BRAF 標的への V600E テンプレート混入を修正し、母核マルチサイト改変＆パレート分類を導入。',
+          en: 'Eliminated BRAF V600E template bleed on non-BRAF targets and added multi-site parent-preserving Pareto analog scanning.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'DiscoveryAutopilotView / ProgramPipelineCard / App',
+        text: {
+          zh: '新增 AI 新药发现跨刷新持久化与「清空会话新建」、管线卡来源徽章、可展开 R0→Rk 2D 对照、「载入工作台深度评估」及 SDF/CSV 合成交付包导出。',
+          ja: '発見セッションの自動保存・復元、パイプライン来歴バッジ、R0→Rk 2D 比較ドロワー、ワークスペース読込、SDF/CSV 出力を追加。',
+          en: 'Added Discovery refresh persistence, Pipeline provenance badges, collapsible R0→Rk 2D comparison, Workspace handoff, and SDF/CSV export packs.',
+        },
+      },
+    ],
+    modules: ['Hedged Dual-Model Race', 'Multi-Site Pareto Optimizer', 'Discovery Persistence', 'Pipeline Provenance & SDF Pack'],
+  },
+  {
+    version: 'v1.35.0',
+    date: '2026-12-24',
+    timestamp: '2026-12-24 09:00 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '湿实验闭环 MMP 活性悬崖与 R-Group SAR 矩阵、DMPK 代谢软点与口服单室 PK 曲线仿真、实时 PubChem 2D FTO 撞库与骨架跃迁专利规避、后端路由瘦身与上游熔断 / AlphaFold 修复',
+      ja: '湿実験クローズドループ MMP 活性クリフ＆R基 SAR マトリックス・DMPK 代謝ソフトスポット＆経口 PK 曲線シミュレータ・PubChem 2D FTO 類似検索＆スキャフォールドホッピング・API サーキットブレーカー＆AlphaFold 復旧',
+      en: 'Wet-Lab MMP Activity Cliffs & R-Group SAR Matrix, DMPK Metabolic Soft Spots & Oral PK Curve Simulator, Live PubChem 2D FTO & Scaffold-Hopping Patent Evasion, Modular Share Router & Circuit Breakers / AlphaFold Fix',
+    },
+    summary: {
+      zh: '完成 v1.35.0 四大研发决策跃升：1）新增湿实验闭环 MMP 活性悬崖与 R-Group SAR 矩阵引擎（自动承接 SDF 湿实验 IC50/LogS 标签，支持预测 vs 实测 pIC50 残差校准）；2）新增 DMPK 代谢软点（SoM）识别、一键阻断改构与 48h 游离血药浓度单室口服 PK 仿真器（QD/BID 与 IC90/hERG 安全窗口联动）；3）接入服务端白名单代理的实时 PubChem 2D 相似性 FTO 撞库与 4 组骨架跃迁生物电子等排体生成，支持 Markush FTO 需求书一键导出；4）拆分独立 sharesRouter 进一步瘦身主服务入口，上线跨上游 API 熔断状态机、修复 AlphaFold DB 403 探针并同步 3D 画布动态靶点 HUD。',
+      ja: '湿実験 IC50 データを自動連携する MMP 活性クリフ＆R1×R2 SAR マトリックス、CYP 酸化ソフトスポット検出＆48時間経口遊離薬物 PK シミュレータ、PubChem 2D 類似検索 FTO スクリーニング＆骨格ホッピング提案、さらにサーキットブレーカーと AlphaFold 疎通修正を一挙実装。',
+      en: 'Delivers four high-impact upgrades: (1) Wet-lab closed-loop MMP Activity Cliff & R1×R2 SAR Matrix with SDF IC50/LogS tag handoff and predicted-vs-observed pIC50 calibration; (2) Preclinical DMPK Site-of-Metabolism (SoM) blocking & 48h unbound oral PK simulator (QD/BID, Free IC90 & hERG ceiling); (3) Server-proxied live PubChem 2D FTO similarity screening with 4 bioisosteric scaffold-hopping proposals and Markush memo export; (4) Extracted sharesRouter, shared upstream API circuit breakers, AlphaFold DB probe fix, and synced 3D viewport HUD.',
+    },
+    highlights: {
+      zh: [
+        '湿实验闭环 MMP 活性悬崖与 R1×R2 SAR 热力矩阵，无缝打通 SDF 湿实验标签并实时计算 pIC50 MAE/RMSE/r。',
+        'DMPK CYP 代谢软点（SoM）阻断改构 + 48h 游离血药浓度口服 PK 仿真器（可调剂量、QD/BID 与靶点 IC50）。',
+        '实时 PubChem 2D FTO 相似性撞库代理（带白名单/LRU缓存/熔断保护）、4 组骨架跃迁候选与 Markush 备忘录导出。',
+        '拆分独立 sharesRouter 瘦身后端架构，修复 AlphaFold DB 探针（HTTP 200），3D 画布 HUD 与实测 PDB 实时同步。',
+      ],
+      ja: [
+        'SDF 湿実験タグ連携の MMP 活性クリフ＆R1×R2 SAR マトリックスと pIC50 残差較正。',
+        'CYP 代謝ソフトスポット保護改変＋48時間経口遊離 PK 曲線シミュレータ（QD/BID 切替）。',
+        'PubChem 2D 類似検索 FTO プロキシ・骨格ホッピング候補生成・Markush 依頼書出力。',
+        'sharesRouter 分離・AlphaFold 疎通修復・サーキットブレーカー表示・3D HUD 同期。',
+      ],
+      en: [
+        'Wet-lab closed-loop MMP Activity Cliff & R1×R2 SAR matrix with SDF IC50/LogS handoff and pIC50 calibration.',
+        'DMPK metabolic soft-spot blocking & interactive 48h unbound oral PK simulator (dose, QD/BID, target IC50).',
+        'Live PubChem 2D FTO prior-art proxy (allowlisted, LRU-cached, circuit-broken) with 4 scaffold-hopping analogs.',
+        'Extracted sharesRouter, AlphaFold DB probe fix (HTTP 200), circuit-breaker telemetry, and synced 3D PDB HUD.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'v135Engine / MmpActivityCliffSarCard',
+        text: {
+          zh: '新增 MMP 匹配分子对活性悬崖识别、R1×R2 取代基 SAR 矩阵及湿实验 IC50 残差校准散点图，自动承接 SDF 湿实验标签。',
+          ja: 'MMP 活性クリフ・R1×R2 SAR マトリックス・湿実験 IC50 較正プロットを追加。',
+          en: 'Added MMP activity cliff detection, R1×R2 SAR matrix, and wet-lab pIC50 calibration linked to SDF wet-lab tags.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'DmpkSomPkSimulatorCard',
+        text: {
+          zh: '新增 CYP 代谢软点定位与阻断改构一键入池，以及 48h 单室口服游离血药浓度 PK 曲线仿真器。',
+          ja: 'CYP 代謝ソフトスポット検出・改変体追加および 48 時間経口 PK シミュレータを追加。',
+          en: 'Added CYP soft-spot detection with 1-click blocked analog handoff and 48h unbound oral PK curve simulator.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'v135Router / LivePubChemFtoCard',
+        text: {
+          zh: '新增 /api/external/pubchem-similarity 白名单代理接口、实时 FTO 碰撞评估、骨架跃迁方案与 Markush 检索书导出。',
+          ja: 'PubChem 2D 類似検索プロキシ API・リアルタイム FTO 評価・骨格ホッピング提案を追加。',
+          en: 'Added /api/external/pubchem-similarity allowlisted proxy, live FTO prior-art table, scaffold hopping, and Markush export.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'sharesRouter / v134Router / MolecularDocking3DView',
+        text: {
+          zh: '独立拆分 sharesRouter，修复 AlphaFold DB 探针至 HTTP 200，接入全局上游熔断器并同步 3D 视口动态靶点 HUD。',
+          ja: 'sharesRouter 分離・AlphaFold 疎通修復・サーキットブレーカー統合・3D ビューポート HUD 同期を実施。',
+          en: 'Extracted sharesRouter, fixed AlphaFold DB probe (HTTP 200), wired upstream circuit breakers, and synced 3D PDB HUD.',
+        },
+      },
+    ],
+    modules: ['v135Engine', 'v135Router', 'sharesRouter', 'MmpActivityCliffSarCard', 'DmpkSomPkSimulatorCard', 'LivePubChemFtoCard'],
+  },
+  {
+    version: 'v1.34.0',
+    date: '2026-12-23',
+    timestamp: '2026-12-23 18:00 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '真实 PDB/AlphaFold 原子坐标注入与残基点击聚焦联动、工业级 MDL V2000 SDF/MOL 双向导入导出、BD 脱敏只读数据室（水印/有效期）与分子级团队审评批注、6 大科研 API 实时连通自检',
+      ja: '実測 PDB/AlphaFold 原子座標注入＆残基フォーカス連携・MDL V2000 SDF/MOL 双方向入出力・BD 匿名データルーム＆分子単位チームレビュー・6大科学 API 疎通セルフチェック',
+      en: 'Real PDB/AlphaFold Atomic 3D Injection & Residue Click-to-Focus, Industrial MDL V2000 SDF/MOL Bidirectional Interop, Redacted BD Data Room & Molecule-Level Review Threads, Live 6-API Health Self-Check',
+    },
+    summary: {
+      zh: '完成 v1.34.0 四大专业级跃升：1）3D 对接接入真实 RCSB PDB / AlphaFold 原子坐标解析接口，一键载入真实蛋白 Cα 骨架、6 Å 口袋残基与共晶小分子配体，点击下方残基诊断卡自动拉近 Three.js 镜头并点亮聚焦信标；2）工作台批量导入新增标准 MDL V2000 .sdf/.mol 化学文件解析（含 V2000 图拓扑还原 SMILES 与湿实验 IC50/LogS 标签提取），多模型预测页与 AI 新药发现页支持一键导出含完整 MPO/安全性/手性/SA 标签的 .sdf 化合物库；3）只读审评链接升级为 BD 尽调脱敏数据室（服务端脱敏隐藏 SMILES、防泄密对角水印、7/30 天自动过期），分子预测页新增跨职能（药化/DMPK/毒理/生物）审评批注线程并支持云端同步；4）后端拆分独立模块化路由并在平台架构页新增 6 大权威科研 API 实时连通性与延迟自检面板。',
+      ja: '実測 PDB/AlphaFold 原子座標の 3D 画布注入と残基フォーカス連携、MDL V2000 SDF/MOL の双方向入出力、サーバー側 SMILES マスキング・透かし・期限付き BD データルーム＆分子レビュー機能、さらに 6 大外部科学 API のリアルタイム疎通セルフチェックを搭載。',
+      en: 'Ships four major production upgrades: (1) Real RCSB PDB / AlphaFold atomic coordinate injection (Cα trace, 6 Å pocket residues, co-crystal HETATM ligand) with click-to-focus residue camera linkage in 3D Docking; (2) Standard MDL V2000 .sdf/.mol bidirectional import (graph-to-SMILES + wet-lab IC50/LogS tags) and attribute-enriched .sdf export across Predictions & Discovery; (3) BD Due-Diligence Redacted Data Room (server-side SMILES masking, diagonal watermark, 7/30-day expiry) plus molecule-level cross-functional review threads synced to cloud; (4) Modular backend routers with a live 6-API scientific connectivity & latency self-check dashboard.',
+    },
+    highlights: {
+      zh: [
+        '3D 对接一键载入实测 RCSB PDB / AlphaFold 原子坐标与共晶配体，点击残基冲突卡联动聚焦 Three.js 镜头。',
+        '标准 MDL V2000 .sdf/.mol 双向互通：支持导入湿实验 IC50/LogS 标签及一键导出 Maestro/ChemDraw 兼容 .sdf 库。',
+        'BD 尽调脱敏只读数据室（服务端 SMILES 隐藏 + 对角水印 + 有效期）与分子级跨职能审评批注线程。',
+        '模块化后端路由拆分 + 平台架构页 6 大权威科研 API（UniProt/RCSB/AlphaFold/PubChem/ChEMBL/ClinicalTrials）实时自检。',
+      ],
+      ja: [
+        '実測 RCSB PDB / AlphaFold 原子座標の 3D 読み込みと残基カードクリック連動フォーカス。',
+        'MDL V2000 .sdf/.mol 双方向対応（湿実験タグ抽出＆Maestro/ChemDraw 互換 SDF 書き出し）。',
+        'BD 向け SMILES 匿名化・透かし・有効期限付きデータルームと分子単位チームレビュー。',
+        'モジュール化バックエンドルーター＆6 大外部科学 API リアルタイム疎通・遅延パネル。',
+      ],
+      en: [
+        'Live RCSB PDB / AlphaFold atomic 3D injection with click-to-focus residue camera linkage.',
+        'Standard MDL V2000 .sdf/.mol bidirectional import (wet-lab tags) & attribute-enriched .sdf export.',
+        'BD Redacted Read-Only Data Room (server-side SMILES mask, watermark, expiry) & molecule review threads.',
+        'Modular backend routers + Live 6-API scientific connectivity & latency self-check dashboard.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'v134Router / MolecularDocking3DView',
+        text: {
+          zh: '新增 /api/structure/pdb-coords 实测原子坐标解析接口，3D 画布支持真实蛋白口袋与共晶配体渲染及点击残基卡聚焦联动。',
+          ja: '/api/structure/pdb-coords 実測原子座標 API と残基クリック連動カメラフォーカスを追加。',
+          en: 'Added /api/structure/pdb-coords live atomic parser with real pocket/co-crystal rendering and click-to-focus residue linkage.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'sdfInteropEngine / BatchImportPanel / DiscoveryAutopilotView',
+        text: {
+          zh: '新增标准 MDL V2000 .sdf/.mol 解析与属性增强 .sdf 导出引擎，贯通工作台导入、预测页与新药发现页。',
+          ja: '標準 MDL V2000 .sdf/.mol 解析・属性付きエクスポートをワークスペース・予測・探索へ統合。',
+          en: 'Added MDL V2000 .sdf/.mol parser and attribute-tagged .sdf exporter across Workspace, Predictions, and Discovery.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'SharedSnapshotReadOnlyView / MoleculeReviewThreadCard',
+        text: {
+          zh: '只读分享支持服务端 SMILES 脱敏、水印与过期失效（HTTP 410）；预测页新增分子级跨职能审评批注线程。',
+          ja: 'サーバー側 SMILES マスキング・透かし・期限切れ対応および分子単位レビュー機能を追加。',
+          en: 'Added server-side SMILES redaction, watermark, and HTTP 410 expiry for BD shares plus molecule-level review threads.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'externalDbRouter / SystemHealthSelfCheckCard',
+        text: {
+          zh: '拆分 externalDbRouter 与 v134Router，并在平台架构页上线 6 大外部科研 API 实时连通性与延迟自检面板。',
+          ja: 'externalDbRouter・v134Router を分離し、6 大外部科学 API リアルタイム疎通パネルを追加。',
+          en: 'Extracted externalDbRouter and v134Router with a live 6-API connectivity & latency self-check card in Platform view.',
+        },
+      },
+    ],
+    modules: [
+      'v134Router.ts',
+      'externalDbRouter.ts',
+      'sdfInteropEngine.ts',
+      'v134Engine.ts',
+      'MoleculeReviewThreadCard.tsx',
+      'SystemHealthSelfCheckCard.tsx',
+    ],
+  },
+  {
+    version: 'v1.33.0',
+    date: '2026-12-21',
+    timestamp: '2026-12-21 16:50 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '任意靶点 RCSB/AlphaFold 3D 直连与口袋冲突修补、DMTA 谱系与立项驾驶舱持久化审批留痕、逆合成市售砌块分级与 CRO 报价单、全局角色聚焦预设与百级分子非阻塞批量引擎',
+      ja: '最新 · 任意標的 RCSB/AlphaFold 3D 構造連携＆ポケット修復・DMTA 系統樹＆意思決定監査ログ永続化・逆合成試薬在庫＆CRO RFQ・ロール別プリセット＆非ブロッキング一括解析',
+      en: 'Latest · Arbitrary-Target RCSB/AlphaFold Live 3D & Pocket-Guided Repair, Persistent DMTA Lineage & Governance Audit Trail, Retrosynthesis Building-Block Availability & CRO RFQ Brief, Global Role Focus & Non-Blocking Batch Engine',
+    },
+    summary: {
+      zh: '围绕 3D 结构设计、团队持久化治理、合成落地与大规模筛选性能完成四大升级：1）3D 对接页支持任意靶点（WEE1、NLRP3、RIPK1 等）实时解析 UniProt/RCSB PDB/AlphaFold DB 结构并诊断残基位阻与氢键缺失，一键生成 3D 修补改构体回流工作台；2）DMTA 进化谱系树新增云端归档与 JSON 谱系导出/恢复，跨项目驾驶舱审批状态与批注自动持久化并写入带时间戳的审批审计留痕表；3）逆合成路线树与 AI 新药发现卡片同步标注市售砌块可得性分级（现货/定制/专属）、PubChem 检索直链与一键导出 CRO 合成委托需求书（RFQ .md）；4）顶部栏新增全局角色聚焦切换（全量/药化合成/毒理与生物/BD 立项），批量导入升级为分片异步非阻塞校验引擎并拆出模块化后端路由。',
+      ja: 'SBDD 3D 構造解析とポケット修復、DMTA 系統樹・意思決定監査ログの永続化、逆合成ビルディングブロック在庫分類＆CRO RFQ 出力、グローバルロール切替と非ブロッキングバッチ処理エンジンを搭載。',
+      en: 'Delivers four end-to-end production upgrades: (1) Live UniProt/RCSB PDB/AlphaFold arbitrary-target structure resolver & pocket-guided 3D repair inside 3D Docking; (2) Persistent DMTA lineage snapshots/cloud archive and Firestore-backed Portfolio Governance Audit Trail; (3) Retrosynthesis building-block availability tiers (Stock/MTO/Custom), PubChem links, and 1-click CRO RFQ (.md) export across Discovery and Predictions; (4) Top-bar Global Role Focus switcher synchronized across tabs plus a non-blocking chunked batch SMILES validator.',
+    },
+    highlights: {
+      zh: [
+        '3D 对接支持任意靶点实时解析 RCSB PDB / AlphaFold 结构、残基冲突诊断与一键 3D 定向修补回流工作台。',
+        'DMTA 进化树支持云端归档与 JSON 谱系恢复；组合驾驶舱审批状态回写持久化档案并生成审计留痕。',
+        '逆合成路线与 AI 新药发现卡片内置市售砌块可得性分级、PubChem 直链与一键导出 CRO 合成需求书（RFQ）。',
+        '顶部栏跨页角色聚焦切换（药化/毒理/BD）+ 百级 SMILES 分片异步非阻塞导入校验引擎。',
+      ],
+      ja: [
+        '任意標的 RCSB PDB / AlphaFold 構造リアルタイム取得＆ポケット衝突 3D 修復。',
+        'DMTA 系統樹のクラウド保存＆ JSON 復元、ポートフォリオ承認監査ログ永続化。',
+        '逆合成ビルディングブロック在庫分類・PubChem 直リンク・CRO RFQ ワンクリック出力。',
+        'グローバルロール切替バー＋360件超 SMILES 非ブロッキング分割検証エンジン。',
+      ],
+      en: [
+        'Live arbitrary-target RCSB PDB / AlphaFold resolver + pocket-guided 3D repair analogs.',
+        'Persistent DMTA lineage snapshots & cloud sync + Portfolio Governance Audit Trail.',
+        'Retrosynthesis building-block availability tiers, PubChem links & 1-click CRO RFQ Brief (.md).',
+        'Global TopBar role focus switcher + non-blocking chunked batch SMILES validator.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'v133Router / LiveStructurePocketRepairCard',
+        text: {
+          zh: '新增任意靶点 UniProt/RCSB/AlphaFold 实时结构解析 API 与 3D 口袋冲突修补引擎，支持一键回流工作台。',
+          ja: '任意標的の UniProt/RCSB/AlphaFold 構造解決 API と 3D ポケット修復エンジンを追加。',
+          en: 'Added live UniProt/RCSB/AlphaFold structure resolver API and pocket-guided 3D repair analog generator.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'DmtaClosedLoopLineageCard / PortfolioDecisionCockpitCard',
+        text: {
+          zh: '打通 DMTA 谱系快照导出恢复、云端归档以及立项驾驶舱审批持久化回写与审计留痕记录。',
+          ja: 'DMTA 系統樹のスナップショット復元とポートフォリオ承認の永続化監査ログを実装。',
+          en: 'Added DMTA lineage snapshot import/export, cloud sync, and persistent Portfolio Governance Audit Trail.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'RetrosynthesisTreeCard / DiscoveryAutopilotView',
+        text: {
+          zh: '为逆合成路线与 De Novo 候选新增市售砌块可得性分级、PubChem 直链与一键导出 CRO 合成报价需求书。',
+          ja: '逆合成と De Novo カードに試薬在庫分類・PubChem リンク・CRO RFQ 出力を統合。',
+          en: 'Added commercial availability tiers, PubChem lookup links, and 1-click CRO RFQ Markdown export.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'TopBar / BatchImportPanel / v133Engine',
+        text: {
+          zh: '新增全局跨页角色聚焦切换器与分片异步非阻塞 SMILES 批量校验引擎（支持进度显示与随时取消）。',
+          ja: 'グローバルロール切替とキャンセル可能な非ブロッキング分割 SMILES バッチ検証を実装。',
+          en: 'Added global cross-tab role focus switcher and cancellable non-blocking chunked SMILES batch validator.',
+        },
+      },
+    ],
+    modules: [
+      'v133Engine',
+      'v133Router',
+      'LiveStructurePocketRepairCard',
+      'DmtaClosedLoopLineageCard',
+      'PortfolioDecisionCockpitCard',
+      'RetrosynthesisTreeCard',
+      'BatchImportPanel',
+      'TopBar',
+    ],
+  },
+  {
+    version: 'v1.32.0',
+    date: '2026-12-21',
+    timestamp: '2026-12-21 08:30 PST',
+    releaseType: 'Minor',
+    category: 'platform',
+    tag: {
+      zh: 'SSE 流式硬约束 De Novo 与母核锁定、真实 DMTA 湿实验闭环代际谱系树、性质预测 34+ 卡片按需懒加载与分页、真实外库自动锚定 + 跨项目四维立项驾驶舱与规范评审包',
+      ja: 'SSE ストリーミング制約付き De Novo・実測 DMTA 閉ループ進化系統樹・34+ カード遅延ロード＆ページネーション・外部 DB 自動アンカー＆ポートフォリオ意思決定コックピット',
+      en: 'SSE Streaming Constrained De Novo & Scaffold Lock, Closed-Loop DMTA Wet-Lab Lineage Tree, 34+ Lazy-Split Dashboard Modules + Pagination, Live Bio-Anchoring & 4D Portfolio Decision Cockpit',
+    },
+    summary: {
+      zh: '全面落地四大核心架构与科研闭环升级：1）SSE 流式约束驱动 De Novo——新增药化硬约束面板（母核锁定 Scaffold Lock、MW/cLogP/TPSA/HBD 窗、零 PAINS/hERG/反应性基团）与可中止/重试的 SSE 实时推流通道，逐分子标注硬约束合规徽章；2）真实 DMTA 湿实验闭环进化——自动诊断预测 vs 实测 IC50 残差与正向锚点/负向悬崖，反哺生成 Gen N+1 优化分子并构建可交互 Hit→Gen 1→Gen 2 谱系树；3）架构瘦身与极致性能——将性质预测页 34+ 重型科学卡片改造为按需懒加载分包，落地 8/20/50/全部候选矩阵分页与摘要精简视图，拆出独立后端路由模块并引入 LRU+TTL 外库响应缓存；4）真实外库自动锚定与立项组合驾驶舱——Stage 1/2 自动并发锚定 ChEMBL 参照配体（支持一键设为母核锁定）、ClinicalTrials 临床终止信号与 PubMed 文献，历史页新增 2–5 管线四维风险-收益象限驾驶舱与 {日期}_{靶点}_Portfolio_ReviewPack 一键规范评审包导出。',
+      ja: '4 大柱を実装：1）SSE ストリーミング制約付き De Novo と骨格ロック；2）実測残差フィードバックによる DMTA Gen N+1 進化系統樹；3）34+ 重厚モジュールの動的コード分割・ページネーション・バックエンド LRU キャッシュ；4）ChEMBL/ClinicalTrials/PubMed 自動アンカー＆ 4 次元ポートフォリオコックピットと標準化レビューパック出力。',
+      en: 'Delivers four major scientific & architectural upgrades: (1) SSE Streaming Constraint-Driven De Novo with Scaffold Lock, MW/cLogP/TPSA/HBD bounds, PAINS/hERG exclusion, live abort/retry, and per-card compliance badges; (2) Closed-Loop DMTA Wet-Lab Evolution translating prediction-vs-assay residuals into Gen N+1 analogs with an interactive Hit→Gen 1→Gen 2 lineage tree; (3) Performance & Modularity via 34+ lazy-loaded code-split dashboard modules, 8/20/50/All paginated & compact batch matrix, modular server router, and LRU+TTL caching; (4) Live Bio-Anchoring (ChEMBL ligands with 1-click Scaffold Lock, ClinicalTrials termination signals, PubMed) plus a 4D Cross-Program Portfolio Decision Cockpit with standardized {Date}_{Target}_Portfolio_ReviewPack export.',
+    },
+    highlights: {
+      zh: [
+        'SSE 实时流式 De Novo + 药化硬约束（母核锁定 / MW / cLogP / TPSA / 零 PAINS & hERG），支持随时中止与单步重试。',
+        'DMTA 湿实验残差闭环进化与 Hit→Gen 1→Gen 2 交互谱系树，直出 ΔpIC50、ΔMPO、SafetyScreen 星级净增益。',
+        '34+ 重型分析卡片真懒加载分包 + 8/20/50/全部矩阵分页与摘要模式 + 后端模块化路由与 LRU+TTL 缓存。',
+        'Stage 1/2 真实外库自动锚定 + 跨项目四维立项组合驾驶舱与 {日期}_{靶点}_Portfolio_ReviewPack 规范评审包导出。',
+      ],
+      ja: [
+        'SSE ストリーミング制約付き De Novo（骨格ロック・物性窓・PAINS/hERG 排除・中断/再試行対応）。',
+        '湿実験残差フィードバックによる DMTA 閉ループ進化と Gen N→N+1 系統樹。',
+        '34+ 科学カードの遅延コード分割＋ページネーション＋サーバー LRU キャッシュ。',
+        '外部バイオ DB 自動アンカー＆ 4 次元ポートフォリオ意思決定コックピットと標準化レビューパック出力。',
+      ],
+      en: [
+        'SSE Streaming Constrained De Novo (Scaffold Lock, property box, PAINS/hERG exclusion, abort/retry).',
+        'Closed-Loop DMTA Wet-Lab Residual Evolution with interactive Hit→Gen 1→Gen 2 lineage tree.',
+        '34+ lazy-split PredictionDashboard cards, paginated/compact candidate table & modular LRU-cached API.',
+        'Live ChEMBL/ClinicalTrials/PubMed bio-anchoring & 4D Cross-Program Portfolio Cockpit + Review Pack export.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'v132Router / DeNovoConstraintStreamPanel / v132Engine',
+        text: {
+          zh: '新增 POST /api/discovery/de-novo/stream 实时推流接口、药化硬约束面板（母核锁定/理化窗/PAINS/hERG 避让）与卡片级约束合规徽章。',
+          ja: 'SSE ストリーミング De Novo API と薬化ハード制約パネル・カード合規バッジを追加。',
+          en: 'Added SSE streaming de novo endpoint, MedChem hard constraint panel with Scaffold Lock, and per-card compliance badges.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'DmtaClosedLoopLineageCard / v132Router',
+        text: {
+          zh: '新增湿实验残差诊断、POST /api/dmta/next-generation 与交互式 Hit→Gen 1→Gen 2 代际进化谱系树。',
+          ja: '実測残差診断・Gen N+1 API・インタラクティブ進化系統樹を追加。',
+          en: 'Added wet-lab residual learner, closed-loop Gen N+1 API, and interactive DMTA lineage tree.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'PredictionDashboard / server / v132Engine',
+        text: {
+          zh: '34+ 重型科学分析卡片升级为按需懒加载分包，候选矩阵支持 8/20/50/全部切换与摘要行模式，新增 LruTtlCache 缓存外库响应。',
+          ja: '34+ モジュールを遅延ロード化し、テーブルページネーションと LRU キャッシュを実装。',
+          en: 'Converted 34+ heavy dashboard cards to lazy-loaded chunks, added 8/20/50/All pagination & compact mode, and added server LRU+TTL cache.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'BioAnchorEvidenceCard / PortfolioDecisionCockpitCard',
+        text: {
+          zh: '新增 Stage 1/2 真实外库自动锚定卡片（支持 ChEMBL 配体一键母核锁定）及历史页 4D 跨项目组合驾驶舱与规范评审包导出。',
+          ja: '外部 DB 自動アンカーカードと 4 次元ポートフォリオ意思決定コックピット＆標準化レビューパック出力を追加。',
+          en: 'Added Stage 1/2 live bio-anchoring card with 1-click scaffold lock and 4D Portfolio Decision Cockpit with standardized review pack export.',
+        },
+      },
+    ],
+    modules: ['v132Engine', 'v132Router', 'DeNovoConstraintStreamPanel', 'BioAnchorEvidenceCard', 'DmtaClosedLoopLineageCard', 'PortfolioDecisionCockpitCard'],
+  },
+  {
+    version: 'v1.31.0',
+    date: '2026-12-20',
+    timestamp: '2026-12-20 08:50 PST',
+    releaseType: 'Minor',
+    category: 'platform',
+    tag: {
+      zh: '最新版本 · 靶点分流回退治理与防误导告警、Safety-First 安全性优先排序与高脱靶红标、分步/全自动双模式与确定性重评分、FTO 非专利角标/逆合成砌块可得性、2D SVG 轻量化快照与 Chunk 自愈',
+      ja: '最新 · 標的別テンプレート分離とフォールバック警告・自動アーカイブ遮断、Safety-First 優先ソートと高アラート赤標、ステップ実行／全自動切替＆確定論的リスコア、FTO 非特許バッジ＆逆合成ビルディングブロック可視化、2D SVG スナップショット軽量化',
+      en: 'Latest · Target-Differentiated Fallback Governance & Auto-Archive Guard, Safety-First Ranking & High-ALERT Lead Banners, Step-by-Step vs Full-Auto Mode + Deterministic Rescore, FTO Non-Patent Badges & Retrosynthesis Building Blocks, and >75% Lighter 2D SVG DOM Snapshots',
+    },
+    summary: {
+      zh: '针对真实端到端压测中发现的高严重度缺陷与关键体验缺口进行系统性根治与加固：1）根治回退模式 de novo「靶点不敏感」隐患（#15）——为 RIPK1/LRRK2/PKMYT1/ATR/PRMT5/LPAR1/PDE4B/PTPN11/TEAD1/GSK3B/IRAK4/GCK 等全量靶点及任意自定义靶点建立靶点专属/哈希分流药化骨架库，彻底杜绝不同靶点输出相同 SMILES；回退触发时在顶部与每张分子卡片强制亮出「⚠ 模板回退生成（非靶点特异 de novo）」红标，并自动阻断写入历史对比库；新增「仅用确定性引擎重评分（不生成新分子）」降级直评模式，同时为后端 Gemini de novo 通道加入双模型快速重试队列；2）修复 MPO 排序安全性权重盲区（#16）——在全自动发现结题页与性质预测页全面上线「综合 MPO / 安全性优先（Safety-First）」一键切换与 SafetyScreen-8 五星评级，默认排序引入脱靶 ALERT 惩罚与同分决胜，对 ≥4/8 脱靶告警的 #1 候选在顶部弹出醒目红标警示并支持一键切换；3）明确按钮语义与触发范围（#17）——新增「分步可控模式（默认）/ 全自动模式（Stage 1→5）」显式开关，严格区分「1. 仅挖掘靶点（仅 Stage 1）」与「一键全流程（自动执行 Stage 1→5）」；4）补齐关键科学佐证与工程稳定性（#1/#3/#6/#8/#10/#11）——为非交互 2D 分子图 SVG 内部键/原子层开启无障碍折叠大幅削减 75%+ DOM 快照体积，强化 JS Chunk MIME 失配自愈；在 Stage 2 卡片补全逆合成步骤与市售现货/需定制砌块标签，在 FTO 数值旁直贴「非专利结论」角标并将 Markush 检索需求书按钮前置到顶栏，在结题页直接挂载三列排序一致性面板与一键跨靶点机制一致性校验。',
+      ja: '実機検証で特定された高重大度欠陥を一括修正：1）フォールバック de novo の標的非依存問題を根治し、全標的別テンプレート＋ハッシュ分流・カード強制警告・自動アーカイブ遮断・確定論的リスコア専用モードおよび Gemini 高速リトライを実装；2）Safety-First 優先ソート・SafetyScreen-8 星評価・4/8 以上アラート時の赤標警告を追加；3）ステップ制御モードと全自動モードを明確分離；4）非インタラクティブ 2D SVG の内部ノードを折りたたみスナップショットを大幅軽量化し、逆合成ルート・市販試薬在庫バッジ・FTO 非特許バッジ・Markush 検索要件書ボタン・順位整合性パネルとクロス標的整合性監査を全画面に展開。',
+      en: 'Resolves all high-severity defects and gaps surfaced in real-world end-to-end testing: (1) Eliminates target-insensitive fallback de novo (#15) by adding curated chemotype libraries for every target (RIPK1, LRRK2, PKMYT1, ATR, PRMT5, LPAR1, PDE4B, PTPN11, TEAD1, GSK3B, IRAK4, GCK) plus deterministic hash-salted differentiation for arbitrary custom targets, stamping unmissable per-card fallback warning badges, automatically blocking fallback runs from auto-archiving into Research History, adding a "Deterministic Rescore Only (No De Novo)" mode, and upgrading Gemini de novo with a fast 2-stage retry queue; (2) Fixes the MPO safety blindspot (#16) with 1-click Balanced MPO vs Safety-First sorting, SafetyScreen-8 star ratings & ALERT tie-breakers, and prominent crimson banners when #1 leads trigger >=4/8 off-target alerts; (3) Decouples Stage 1 vs Full Pipeline controls (#17) with an explicit Step-by-Step (Default) vs Full Auto (Stage 1→5) mode switcher; (4) Slashes 2D SVG accessibility snapshot bloat by >75% (#3), hardens JS chunk cache-mismatch recovery (#1), surfaces retrosynthesis routes & In-Stock/Custom building blocks on Stage 2 cards (#10), places inline Non-Patent Conclusion pills & prominent Markush Brief buttons at the top of Stage 2/5 and FTO cards (#8), and embeds the 3-column Ranking Consistency Panel (#6) and 1-click Cross-Target Consistency Audit (#11) directly into Discovery Autopilot and Predictions.',
+    },
+    highlights: {
+      zh: [
+        '根治回退模式靶点不敏感（#15）：全靶点分流模板 + 卡片级「⚠ 模板回退生成」强警示 + 阻断自动归档 + 确定性重评分直评模式。',
+        'Safety-First 安全性优先排序（#16）：MPO 旁并列 SafetyScreen-8 五星与 ALERT 计数，≥4/8 脱靶红标警示并支持一键切换安全优先。',
+        '分步/全自动双模式解耦（#17）：明确区分「仅挖掘靶点（仅 Stage 1）」与「一键全流程（Stage 1→5）」，恢复完整分步控制。',
+        'FTO/逆合成与轻量化升级（#1/#3/#6/#8/#10）：SVG 快照体积锐减 75%+，Stage 2 展示逆合成步骤与市售砌块，FTO 旁直贴非专利角标与顶置 Markush 按钮。',
+      ],
+      ja: [
+        '標的別フォールバック統制（#15）：全標的固有骨格＋カード強制警告＋自動アーカイブ遮断＋確定論的リスコア専用モード。',
+        'Safety-First 優先ソート（#16）：SafetyScreen-8 星評価と 4/8 以上アラート赤標バナーを全自動発見・予測画面へ導入。',
+        'ステップ制御／全自動分離（#17）：Stage 1 単独実行と Stage 1→5 全自動実行の操作範囲を明確化。',
+        'SVG 軽量化＆逆合成/FTO 強化（#1/#3/#6/#8/#10）：スナップショット大幅削減、市販ビルディングブロック表示、FTO 非特許バッジと Markush 出力を前面配置。',
+      ],
+      en: [
+        'Target-Specific Fallback Governance (#15): Zero duplicate SMILES across targets, mandatory per-card fallback warnings, blocked auto-archive & Deterministic Rescore-Only mode.',
+        'Safety-First Ranking & High-ALERT Guard (#16): SafetyScreen-8 star ratings, ALERT tie-breaker, 1-click Safety-First toggle & crimson >=4/8 ALERT lead banners.',
+        'Explicit Step-by-Step vs Full-Auto Control (#17): Clearly separates Stage 1-only target discovery from full Stage 1→5 execution.',
+        'Lean 2D SVG Snapshots, Retrosynthesis & FTO Clarity (#1/#3/#6/#8/#10): >75% lighter SVG DOM tree, Stage 2 retrosynthesis + In-Stock blocks, inline Non-Patent badges & prominent Markush CTAs.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'DiscoveryAutopilotView / discoveryEngine / server',
+        text: {
+          zh: '全靶点专属药化回退库（含 RIPK1/LRRK2/PKMYT1/ATR/PRMT5/LPAR1/PDE4B/PTPN11/TEAD1 及任意自定义靶点哈希分流）、卡片级回退警示标、阻断自动归档、确定性重评分模式与 Gemini 双模型重试队列。',
+          ja: '全標的別フォールバック骨格ライブラリ・カード強制警告・自動アーカイブ遮断・確定論的リスコア専用モード・Gemini 二段高速リトライを追加。',
+          en: 'Added target-specific fallback chemotype libraries + arbitrary target hash salting, mandatory per-card fallback badges, auto-archive blocking, Deterministic Rescore-Only mode, and 2-stage Gemini retry.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'discoveryEngine / DiscoveryAutopilotView / PredictionDashboard',
+        text: {
+          zh: '上线「综合 MPO / 安全性优先（Safety-First）」一键切换、SafetyScreen-8 星级与 ALERT 同分决胜、头号候选 ≥4/8 脱靶红标警示，以及结题页内嵌三列排序一致性面板与跨靶点机制一致性校验。',
+          ja: 'Safety-First 優先ソート・SafetyScreen-8 星評価・高アラート赤標バナー・三列順位整合性パネル・ワンクリッククロス標的整合性監査を追加。',
+          en: 'Added Safety-First ranking toggle, SafetyScreen-8 star ratings & ALERT tie-breaker, >=4/8 ALERT lead warning banners, embedded Ranking Consistency Panel, and 1-click Cross-Target Consistency Audit.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'Molecule2DViewer / lazyWithRetry / FtoPatentScannerCard',
+        text: {
+          zh: '为非交互 2D SVG 键/原子层添加 aria-hidden 大幅压缩快照体积；增强 JS Chunk 失配自愈；FTO 数值旁直贴「非专利结论」角标并将 Markush 需求书与 Stage 2 逆合成市售砌块信息前置展示。',
+          ja: '非対話 2D SVG の内部ノードを aria-hidden 化してスナップショットを大幅軽量化し、JS チャンク自己修復・FTO 非特許バッジ・Markush 出力・Stage 2 逆合成市販試薬表示を強化。',
+          en: 'Collapsed non-interactive 2D SVG bond/atom internals from accessibility snapshots, hardened JS chunk cache-mismatch recovery, added inline Non-Patent FTO pills + top-level Markush buttons, and surfaced Stage 2 retrosynthesis steps & building-block availability.',
+        },
+      },
+    ],
+    modules: [
+      'Target-Specific Fallback Governance',
+      'Safety-First Ranking Engine',
+      'Deterministic Rescore-Only Mode',
+      'Step-by-Step vs Full-Auto Control',
+      'Stage 2 Retrosynthesis & Building Blocks',
+      'Lean 2D SVG Snapshots & Chunk Self-Healing',
+    ],
+  },
+  {
+    version: 'v1.30.0',
+    date: '2026-12-20',
+    timestamp: '2026-12-20 07:45 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '同口袋多配体 3D 实时叠加与药效团对齐、跨靶点多项目管线对比矩阵、企业级自定义 TPP 规则引擎与可复现清单同步、湿实验 ELN 电子实验记录本与干湿闭环台账',
+      ja: '同一ポケット多配体 3D リアルタイム重ね合わせ＆ファーマコフォア整列、クロス標的ポートフォリオ比較マトリクス、カスタム TPP ルールエンジン＆再現性マニフェスト同期、ウェット実験 ELN 台帳＆QSAR 還流閉ループ',
+      en: 'Multi-Ligand 3D Co-Pose & Pharmacophore Alignment, Cross-Target Portfolio Head-to-Head Matrix, Custom Corporate TPP Rule Engine + Manifest Sync, and Structured ELN Wet-Lab Ledger & QSAR Feedback Loop',
+    },
+    summary: {
+      zh: '面向创新药立项委员会、计算化学与湿实验协同闭环，上线四大高阶能力：1）同口袋多配体 3D 实时叠加与药效团特征对齐——在 3D 对接引擎中支持同口袋同时叠加最多 3 个候选分子（主配体 + 2 个对比配体，蓝/琥珀/翠绿分层渲染），自动析出共享核心锚定残基与差异化亚口袋残基，并输出 HBD/HBA/芳环/疏水药效团跨度、重叠度、RMSD 与 ΔΔG 对齐矩阵；2）跨靶点多项目管线对比矩阵——在研究历史与管线视图支持勾选 2–4 个活跃/归档/标杆靶点项目并排横向比选先导 MPO、对接亲和力、水溶/毒性、FTO 风险、湿实验预算与立项决议，支持规范化 CSV 一键导出；3）自定义 TPP 成药标准与可持久化 MPO 权重引擎——内置口服 FIC、CNS 透脑 BIC、肿瘤共价与 bRo5/PROTAC 四套企业级标准并支持自定义阈值（MW/cLogP/LogS/TPSA/Tox21/SA）与 MPO 权重本地持久化，实时标记违规项并自动将所选 TPP 标准版本盖章写入「可复现清单」与官方 PNG/JSON 导出包；4）湿实验 ELN 电子实验记录本与干湿闭环台账——支持从全自动结题 GO 卡片或先导分子一键生成带规范批次号（WC-YYYY-TARGET-B01）的 ELN 记录，包含 50 mg 合成核验清单、Tier-1 酶学/水溶/HLM/hERG 实测录入、阴阳对照 Z′-factor 质控（≥0.50 PASS），并支持一键「同步回流 QSAR 重校准」打通干湿数据闭环。',
+      ja: '創薬ポートフォリオ意思決定とドライ／ウェット閉ループを強化する 4 大機能を実装：1）同一結合ポケット内での最大 3 配体 3D 重ね合わせとファーマコフォア整列表（共有アンカー残基・差分サブポケット・ΔΔG・RMSD）；2）2〜4 個の標的プロジェクトを横並び比較して立項優先度と予算を評価するクロス標的ポートフォリオ比較マトリクス（CSV 出力対応）；3）経口 FIC / CNS BIC / 共有結合腫瘍 / bRo5 PROTAC の 4 種プリセットとカスタム閾値・MPO 重みを永続化し、再現性マニフェストへ自動刻印する TPP ルールエンジン；4）GO 判定カードやリード分子からバッチ番号付き ELN 記録を起票し、50 mg 合成チェック・Tier-1 実測・Z′-factor 品質管理を経てワンクリックでベイズ QSAR 較正へ還流するウェット実験台帳。',
+      en: 'Delivers four enterprise discovery, portfolio decision, and dry-wet closure capabilities: (1) Multi-Ligand 3D Co-Pose & Pharmacophore Alignment — superimpose up to 3 candidates simultaneously inside the same Three.js binding pocket (distinct Cyan/Amber/Emerald conformers) with consensus vs divergent anchor residues, HBD/HBA/Aromatic/Hydrophobic feature counts, 3D overlap %, RMSD, and ΔΔG comparison; (2) Cross-Target Portfolio Head-to-Head Matrix — compare 2–4 active, archived, or benchmark target programs side by side across Lead MPO, docking ΔG, LogS/Tox21, FTO risk, wet-lab budget/cycle, and Go/No-Go priority with safe CSV export; (3) Custom Corporate TPP Rule Engine — switch across 4 built-in profiles (Oral FIC, CNS BIC, Covalent Oncology, bRo5/PROTAC) or persist custom thresholds & MPO weights in localStorage, flagging live rule violations and stamping the active TPP profile version onto the Reproducibility Manifest & official PNG/JSON bundles; (4) Structured ELN Experiment Ledger & Wet-Lab Closure Loop — 1-click ELN batch creation (WC-YYYY-TARGET-B01) from post-GO cards or active leads with interactive 50 mg synthesis checklists, Tier-1 IC50/LogS/HLM/hERG pass/fail gates, Z′-factor QC (>=0.50), CSV export, and 1-click sync straight back into Bayesian QSAR recalibration.',
+    },
+    highlights: {
+      zh: [
+        '同口袋多配体 3D 实时叠加：最多 3 配体同场景蓝/琥珀/翠绿叠加，自动析出共享锚定残基、药效团跨度与 ΔΔG 对齐矩阵。',
+        '跨靶点多项目管线对比矩阵：勾选 2–4 个活跃/归档项目横向对比 MPO、FTO、周期与预算，一键导出立项比选 CSV。',
+        '企业级自定义 TPP 规则引擎：4 套内置成药标准 + 自定义阈值/权重持久化，违规实时告警并自动写入可复现清单与官方导出件。',
+        '湿实验 ELN 电子实验记录本：结题 GO 一键立项批次号、50 mg 合成清单、Tier-1 实测与 Z′-factor 质控，一键回流 QSAR 重校准。',
+      ],
+      ja: [
+        '多配体 3D 重ね合わせ：最大 3 配体の同時 3D 表示と共有アンカー残基・ファーマコフォア整列マトリクス。',
+        'クロス標的ポートフォリオ比較：2〜4 標的の優先度・FTO・予算を並列評価し CSV 一括出力。',
+        'カスタム TPP ルールエンジン：4 プリセット＋独自閾値/重みを永続化し再現性マニフェストへ自動同期。',
+        'ウェット実験 ELN 台帳：バッチ起票・合成チェック・Z′-factor 質控から QSAR 較正へのワンクリック還流。',
+      ],
+      en: [
+        'Multi-Ligand 3D Co-Pose: Superimpose up to 3 ligands in one Three.js pocket with consensus residues, pharmacophore alignment & ΔΔG table.',
+        'Cross-Target Portfolio Matrix: Compare 2–4 target programs side by side on priority score, FTO tier, budget & timeline with CSV export.',
+        'Custom Corporate TPP Rule Engine: 4 built-in presets + persistent custom thresholds/weights stamped into the Reproducibility Manifest.',
+        'Structured ELN Wet-Lab Ledger: 1-click batch creation, 50 mg synthesis checklist, Tier-1 assay & Z′-factor QC, and 1-click QSAR feedback sync.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: '3D Molecular Docking',
+        text: {
+          zh: '上线同口袋多配体 3D 实时叠加（支持主配体 + 最多 2 个候选配体分层着色叠加）与药效团特征对齐矩阵，自动汇总共享核心残基与差异化亚口袋接触。',
+          ja: '同一ポケット内での最大 3 配体 3D 重ね合わせ表示とファーマコフォア整列・共有/差分残基パネルを追加。',
+          en: 'Added up-to-3-ligand live Three.js pocket superimposition with consensus/divergent anchor residues and pharmacophore alignment matrix.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Portfolio Governance',
+        text: {
+          zh: '在研究历史与管线视图新增「跨靶点多项目管线对比矩阵」，支持 2–4 个活跃/归档项目横向优先级评分与防注入安全 CSV 导出。',
+          ja: '履歴・ポートフォリオ画面に 2〜4 標的プロジェクトを並列評価する比較マトリクスと安全 CSV 出力を追加。',
+          en: 'Added Cross-Target Portfolio Head-to-Head Matrix in History to benchmark 2–4 active/archived programs with formula-safe CSV export.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'TPP Rule Engine',
+        text: {
+          zh: '新增自定义项目成药标准与可持久化 MPO 权重引擎（4 套内置模板 + 自定义规则编辑），并在可复现清单与官方 PNG/JSON 导出件中自动记录生效标准版本。',
+          ja: '4 種プリセット＋カスタム閾値/重み永続化対応の TPP ルールエンジンを追加し、再現性マニフェストおよび公式 PNG/JSON 出力へ自動連携。',
+          en: 'Added persistent Corporate TPP Rule Profile & MPO weight engine (4 presets + custom editor) synced into Reproducibility Manifest & official exports.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'ELN Wet-Lab Closure',
+        text: {
+          zh: '新增结构化湿实验 ELN 电子实验记录本（批次号自动生成、50 mg 合成核验、Tier-1 指标自动判 PASS/FAIL、Z′-factor≥0.50 质控）及一键回流贝叶斯 QSAR 重校准。',
+          ja: '構造化ウェット実験 ELN 台帳（バッチ採番・合成チェック・Tier-1 判定・Z′-factor 質控）とワンクリック QSAR 還流同期を追加。',
+          en: 'Added Structured ELN Experiment Ledger (auto batch IDs, synthesis checklist, Tier-1 pass/fail gates, Z′-factor QC) with 1-click Bayesian QSAR sync.',
+        },
+      },
+    ],
+    modules: ['3D Docking', 'Portfolio', 'TPP Rules', 'ELN Ledger', 'Reproducibility'],
+  },
+  {
+    version: 'v1.29.0',
+    date: '2026-12-20',
+    timestamp: '2026-12-20 06:58 PST',
+    releaseType: 'Minor',
+    category: 'platform',
+    tag: {
+      zh: '稳定性加固与一键会话重置、默认精简防膨胀与自动归档、排序一致性面板、弱成药降级、FTO 非新颖性免责与 Markush 检索书、湿实验闭环设计卡、手性/SA 拆解与可复现清单导出',
+      ja: 'チャンク自動リトライ＆ステージリセット、軽量サマリー標準化＆自動アーカイブ、順位整合性パネル、低ドラッガビリティ代替提案、FTO 免責＆Markush 調査依頼書、ウェット実験設計カード、キラル/SA 分解＆再現性マニフェスト出力',
+      en: 'Chunk Auto-Retry & Stage Resets, Default Concise View & Auto-Archive, Ranking Consistency Panel, Weak-Druggability Pivot, FTO Non-Novelty Disclaimer & Markush Brief, Post-GO Wet-Lab Design Card, Chirality/SA Breakdown & Reproducibility Bundle Export',
+    },
+    summary: {
+      zh: '围绕实测工程痛点、药物发现功能缺口与科研可信度三大维度完成 14 项系统性升级：一、工程稳定性与体验修复——为全部异步页面接入 3 次指数退避 chunk 重试与内联无刷新降级恢复；为全自动探索各阶段提供一键重置/新建会话；预测看板与探索深层模块默认开启精简摘要视图大幅压缩 DOM 体积；默认开启研究完成自动归档避免历史丢失；上线本地即时官方 PNG/PDF/JSON 研究包导出消除长页截图超时。二、核心功能补齐——新增「排序一致性面板」并排对比纯理化排序、机制校正排序与已知临床结局并标出 Piragliatin/Dorzagliatin 等倒挂分子；为 TCF7L2、SLC30A8 等强遗传弱成药靶点提供降级模态建议；在 FTO 模块加入非专利新颖性法律免责与一键生成 Markush 检索需求书；在结题 GO 后自动生成含 50 mg 合成路线、核心检测与阴阳对照的「湿实验设计建议卡」；为 de novo 分子补齐手性构型、逆合成断键与 SA 分数拆解；在药化 AI 副驾驶新增「跨方向机制一致性校验」。三、科研可信度增强——全面挂载含平台/模型版本、输入指纹与时间戳的「可复现清单」、关键预测可信度/MD 精修警示标签，以及 `{日期}_{靶点}_{阶段}` 规范化一键打包命名。',
+      ja: '実運用で特定された 14 項目の安定性・機能・信頼性課題を包括的に改善：1）動的チャンク読込の自動リトライ＋インライン復旧、各ステージのワンクリックリセット、デフォルト軽量サマリー表示による DOM 肥大化抑制、自動アーカイブ標準有効化、即時公式 PNG/PDF/JSON 出力；2）純物性順位・MoA 較正順位・既知臨床転帰を並列表示する順位整合性パネル、TCF7L2/SLC30A8 等への低ドラッガビリティ代替モダリティ提案、FTO 非新規性免責＋Markush 調査依頼書生成、GO 判定後のウェット実験設計カード（合成・主要アッセイ・陽性/陰性対照）、de novo 分子のキラル・SA 分解、Copilot クロス標的整合性監査；3）プラットフォーム/モデル版・入力指紋・タイムスタンプ付き再現性マニフェスト、信頼度/MD 精修ラベル、`{日付}_{標的}_{段階}` 統一ファイル名エクスポートを実装しました。',
+      en: 'Delivers 14 reliability, workflow, and scientific credibility upgrades validated against real-world testing: (1) Engineering Stability — 3-attempt chunk auto-retry with inline recovery, per-stage & full-flow session resets without page reloads, concise-by-default DOM summary mode, default-ON auto-archiving, and instant official PNG/PDF/JSON bundle exports eliminating screenshot timeouts; (2) Functional Completeness — side-by-side Ranking Consistency Panel (Pure PhysChem vs MoA-Calibrated vs Clinical Outcomes highlighting Piragliatin/Dorzagliatin inversions), weak-druggability pivot guidance for genetic targets like TCF7L2/SLC30A8, FTO non-novelty legal disclaimer + 1-click Markush Search Brief (.md), post-GO Wet-Lab Experiment Design Card (synthesis route, critical assays, positive/negative controls), de novo chirality/stereochemistry + SA score breakdown + retrosynthesis disconnection, and MedChem Copilot Cross-Target Mechanism Consistency Audit; (3) Credibility — Reproducibility Manifest (platform/model versions, input fingerprint, UTC timestamp), AF3 ipTM / Vina 100 ns MD confidence badges, and standardized `{Date}_{Target}_{Stage}` package naming.',
+    },
+    highlights: {
+      zh: [
+        '稳定性与操作效率：chunk 自动重试与内联降级恢复、全流程/分阶段一键重置、默认精简摘要防 DOM 膨胀、默认开启自动归档、即时官方 PNG/PDF/JSON 研究包一键导出。',
+        '排序一致性与弱成药降级：三列并排对比纯理化/机制校正/临床结局并高亮倒挂分子；为 TCF7L2、SLC30A8 等弱成药靶点输出 PROTAC/核酸/下游替代降级方案。',
+        'IP 边界、湿实验闭环与手性拆解：FTO 非专利新颖性免责 + Markush 检索需求书；结题 GO 湿实验设计建议卡（路线/关键实验/阴阳对照）；de novo 手性构型与 SA 分数拆解。',
+        '跨方向校验与可复现清单：药化 AI 副驾驶一键跨靶点机制一致性校验，全局挂载可复现清单、AF3 ipTM / Vina MD 精修可信度标签及 `{日期}_{靶点}_{阶段}` 规范打包命名。',
+      ],
+      ja: [
+        '安定性強化：チャンク自動リトライ、ステージ別リセット、軽量サマリー標準化、自動アーカイブ、即時公式 PNG/PDF/JSON 出力。',
+        '順位整合性＆低ドラッガビリティ対応：純物性／MoA／臨床転帰の並列対比、TCF7L2・SLC30A8 向けモダリティ転換助言。',
+        'IP 境界・ウェット実験設計・キラル分解：FTO 免責＆Markush 依頼書、GO 後実験設計カード（陽陰対照付）、de novo キラル＆SA 内訳。',
+        'クロス標的監査＆再現性：Copilot 整合性チェック、再現性マニフェスト、AF3 ipTM / Vina MD 信頼ラベル、`{日付}_{標的}_{段階}` 統一出力。',
+      ],
+      en: [
+        'Stability & Ergonomics: 3x chunk auto-retry + inline recovery, stage-level resets, default concise summary view, default-ON auto-archive, and instant official PNG/PDF/JSON export.',
+        'Ranking Consistency & Druggability Pivot: Pure PhysChem vs MoA vs Clinical Outcome panel flagging inverted drugs, plus modality pivot guidance for TCF7L2/SLC30A8.',
+        'IP Guardrails, Wet-Lab Closure & Chirality: FTO non-novelty disclaimer + Markush Brief (.md), post-GO Wet-Lab Design Card with controls, and de novo chirality + SA breakdown.',
+        'Consistency Audit & Reproducibility: 1-click Copilot cross-target endpoint audit, Reproducibility Manifest, AF3 ipTM / Vina MD confidence badges, and `{Date}_{Target}_{Stage}` naming.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'enhanced',
+        module: 'Reliability & Session UX',
+        text: {
+          zh: '上线异步 chunk 3 次自动重试与内联降级恢复、全流程/单阶段一键重置、默认精简摘要视图、默认开启自动归档与本地毫秒级官方 PNG/PDF/JSON 导出。',
+          ja: '動的チャンク 3 回自動リトライ、ステージ別リセット、標準軽量表示、自動アーカイブ標準化、即時公式 PNG/PDF/JSON 出力を実装。',
+          en: 'Added 3x dynamic chunk auto-retry with inline recovery, stage/full resets, concise-by-default DOM mode, default-ON auto-archive, and instant official PNG/PDF/JSON export.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Ranking Consistency & Druggability',
+        text: {
+          zh: '新增「排序一致性面板」可视化佐证 Piragliatin/Dorzagliatin 排序倒挂，并为 TCF7L2、SLC30A8 等强遗传弱成药靶点提供降级模态与替代策略卡片。',
+          ja: '順位整合性パネルで順位逆転分子を可視化し、TCF7L2/SLC30A8 等の低ドラッガビリティ標的に対する代替戦略カードを追加。',
+          en: 'Added Ranking Consistency Panel highlighting Piragliatin/Dorzagliatin rank inversions and weak-druggability modality pivot cards for TCF7L2/SLC30A8.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'FTO Markush, Wet-Lab & Chirality',
+        text: {
+          zh: '新增 FTO 非专利新颖性免责声明与 Markush 检索需求书生成、结题 GO 湿实验设计建议卡（含合成路线、核心检测与阴阳对照）及 de novo 手性构型与 SA 拆解。',
+          ja: 'FTO 非新規性免責＋Markush 調査依頼書、GO 後ウェット実験設計カード（陽陰対照付）、de novo キラル構成・SA 内訳を追加。',
+          en: 'Added FTO non-novelty legal disclaimer + Markush Search Brief generator, post-GO Wet-Lab Experiment Design Card with positive/negative controls, and de novo chirality/SA breakdown.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Copilot Audit & Reproducibility',
+        text: {
+          zh: '在药化 AI 副驾驶新增跨方向机制终点一致性校验，全面接入可复现清单（版本/模型/指纹/时间戳）、AF3 ipTM / Vina MD 精修可信度标签与规范化导出命名。',
+          ja: 'Copilot にクロス標的整合性監査を追加し、再現性マニフェスト、AF3 ipTM/Vina MD 信頼ラベル、`{日付}_{標的}_{段階}` 統一出力を統合。',
+          en: 'Added Copilot Cross-Target Mechanism Consistency Audit, Reproducibility Manifests, AF3 ipTM / Vina MD confidence badges, and `{Date}_{Target}_{Stage}` standardized export naming.',
+        },
+      },
+    ],
+    modules: [
+      'Chunk Retry & Stage Reset',
+      'Ranking Consistency Panel',
+      'FTO Markush & Wet-Lab Card',
+      'Reproducibility & Audit',
+    ],
+  },
+  {
+    version: 'v1.28.0',
+    date: '2026-12-19',
+    timestamp: '2026-12-19 02:15 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '湿实验批量回灌与 QSAR 重校准、实时 RCSB PDB/本地结构 3D 加载与高清快照、可视化多步逆合成树与 CRO/DMTA 一键下单、看板去重星标与 60 秒引导导览',
+      ja: 'ウェット実験バッチ較正＆QSAR 再学習ループ、ライブ RCSB PDB／ローカル PDB・SDF 読込＆3D PNG 出力、対話型多段階逆合成ツリー＆CRO/DMTA 連携、予測ボード整理・ピン留め＆60 秒ガイドツアー',
+      en: 'Wet-Lab Assay Batch Import & QSAR Self-Calibration, Live RCSB PDB & Local .pdb/.sdf 3D Overlay + PNG Export, Interactive Retrosynthesis Tree & CRO/DMTA Sync, Dashboard Declutter & 60s Guided Tour',
+    },
+    summary: {
+      zh: '正式推出四项闭环转化与科研体验升级：1）上线「湿实验数据批量回灌与 QSAR 自适应重校准」引擎，支持粘贴/导入 CRO 实测 CSV/TSV（Measured LogS、IC50、CLint、hERG），实时绘制 Pred-vs-Obs ±0.5 log 回归散点图与 R² / RMSE / MAE / Mean Bias / Spearman ρ 指标，一键对全候选池执行系统偏差重校准并输出校准前后重排位表；2）在 3D 分子对接页新增任意 4 字符 RCSB PDB ID 实时拉取与本地 .pdb/.sdf 文件上传，支持上传双配体琥珀色同框叠加对比，以及 1 键高清 PNG 3D 渲染快照导出；3）在分子浏览器上线「可视化多步逆合成断键树与砌块成本/CRO 下单」工作台，针对任意 SMILES 自动生成 3 条优选路线（高收率汇聚、低成本放大、绿色溶剂 LSF），展示逐步试剂/溶剂/收率与商业砌块估价/货期，支持一键导出公式安全型 CRO 采购 CSV 或直接推送至 DMTA 看板 MAKE 列；4）对预测结果看板进行深度减负去重（移除冗余旧版帕累托卡片，统一归口至帕累托+MMP 引擎），新增可持久化自定义星标模块栏「我的置顶看板」与「仅看置顶」模式，并在顶栏与工作台入口上线非阻塞 5 步 60 秒全链路新手导览。',
+      ja: '創薬の実務ループと操作性を高める 4 大アップデートを実装：1）CRO 実測 CSV/TSV を一括取込し Pred-vs-Obs ±0.5 log 散布図と R²/RMSE/Spearman ρ を算出・全候補の系統バイアスを 1 クリック再較正するウェット実験較正ループ；2）任意 4 文字 RCSB PDB ID のリアルタイム取得、ローカル .pdb/.sdf アップロードによる 3D デュアルリガンド重ね合わせ表示、3D PNG スナップショット出力；3）任意 SMILES から 3 ルート（高収率収束・低コストスケールアップ・グリーン LSF）を自動設計し試薬・市販ビルディングブロック価格/納期・CRO 発注 CSV 出力・DMTA 看板 MAKE 列への 1 クリック送信を行う対話型逆合成ツリー；4）予測ダッシュボードの重複カード整理、永続化ピン留めモジュールデッキ、および 5 ステップ 60 秒インタラクティブ導線ツアーを追加しました。',
+      en: 'Delivers 4 high-impact translational and UX upgrades: (1) Wet-Lab Assay Batch Import & QSAR Self-Calibration Loop accepting CRO CSV/TSV assay results (LogS, IC50, CLint, hERG) with interactive Pred-vs-Obs ±0.5 log parity SVG, live R²/RMSE/MAE/Mean Bias/Spearman ρ metrics, and 1-click full-pool bias recalibration with rank-shift audit; (2) Live 4-char RCSB PDB ID fetcher, local .pdb/.sdf file upload with amber dual-ligand 3D overlay rendering, and 1-click high-res 3D PNG snapshot export; (3) Interactive Multi-Step Retrosynthesis Disconnection Tree generating 3 ranked synthesis routes (Convergent High-Yield, Low-Cost Scale-Up, Green-Solvent LSF) with step reagents/yields, commercial building-block cost & lead time, CRO order CSV export, and 1-click push to the DMTA Kanban MAKE column; (4) Prediction Dashboard declutter removing the redundant legacy Pareto card, persistent star-pinned "My Pinned Deck" with Focus-Pinned toggle, and a non-blocking 5-step 60-second Guided Discovery Tour.',
+    },
+    highlights: {
+      zh: [
+        '湿实验批量回灌与 QSAR 重校准闭环：支持 CRO 实测 CSV/TSV 一键导入，交互式 Pred-vs-Obs 回归散点图（含 ±0.5 log 置信带）与 R²/RMSE/Spearman ρ 实时计算，一键全池重校准并持久化实测记录。',
+        '实时 RCSB PDB 拉取、本地 .pdb/.sdf 上传与 3D 高清 PNG 快照：输入任意 4 位 PDB ID（如 1M17、4HJO）即可真实拉取蛋白骨架，支持上传本地 .pdb/.sdf 双配体同框比对与 1 键导出 3D 高清图。',
+        '可视化多步逆合成断键树与 CRO/DMTA 同步：自动规划 3 条合成路线及逐步断键策略、商业砌块成本与货期，支持公式安全型 CRO CSV 采购单导出及 1 键推送至 DMTA 看板 MAKE 列。',
+        '预测看板减负、自定义星标置顶与 60 秒引导导览：移除重复旧帕累托卡，上线可持久化的「我的置顶看板」星标系统与跨页联动的 5 步 60 秒新手导览。',
+      ],
+      ja: [
+        'ウェット実験バッチ取込＆QSAR 再較正：Pred-vs-Obs ±0.5 log 散布図・R²/RMSE/Spearman ρ 算出と全候補バイアス再較正。',
+        'ライブ RCSB PDB 取得＆ローカル .pdb/.sdf 3D 重ね合わせ表示＋高解像度 PNG スナップショット出力。',
+        '対話型多段階逆合成ツリー：3 ルート比較・ビルディングブロック価格/納期・CRO CSV 出力・DMTA MAKE 列へ即時登録。',
+        '予測ボードの重複整理・星ピン留めデッキ・5 ステップ 60 秒インタラクティブツアー。',
+      ],
+      en: [
+        'Wet-Lab Batch Import & QSAR Self-Calibration: CRO CSV/TSV importer, Pred-vs-Obs ±0.5 log parity scatter plot, R²/RMSE/Spearman ρ metrics, and 1-click full-pool recalibration.',
+        'Live RCSB PDB Fetch, Local .pdb/.sdf Upload & 3D PNG Snapshot: fetch any 4-char PDB ID live, upload local structures for amber dual-ligand 3D overlay, and export publication PNGs.',
+        'Interactive Retrosynthesis Disconnection Tree & CRO Sync: 3 ranked synthesis routes with step conditions, building-block cost/lead-time, CRO CSV export, and 1-click push to DMTA MAKE.',
+        'Dashboard Declutter, Star-Pinned Deck & 60s Guided Tour: removed redundant legacy Pareto card, added persistent pinned-module focus mode, and added a 5-step cross-tab tour.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'Wet-Lab Batch Calibration',
+        text: {
+          zh: '新增 CRO 湿实验 CSV/TSV 批量解析引擎、Pred-vs-Obs SVG 散点图（±0.5 log 误差带）、R²/RMSE/MAE/Spearman ρ 统计与全候选池偏置重校准重排位闭环。',
+          ja: 'CRO 実測 CSV/TSV バッチ解析、Pred-vs-Obs SVG（±0.5 log 帯）、R²/RMSE/Spearman ρ 算出、全候補バイアス再較正を追加。',
+          en: 'Added CRO wet-lab CSV/TSV batch parser, Pred-vs-Obs SVG parity plot (±0.5 log band), R²/RMSE/MAE/Spearman ρ metrics, and 1-click full-pool recalibration.',
+        },
+      },
+      {
+        kind: 'added',
+        module: '3D Structural Docking',
+        text: {
+          zh: '支持输入任意 4 字符 RCSB PDB ID 实时拉取晶体骨架、本地上传 .pdb/.sdf（琥珀色双配体叠加）及 1 键导出高清 3D PNG 快照。',
+          ja: '任意 4 文字 RCSB PDB ID ライブ取得、ローカル .pdb/.sdf アップロード（アンバー色デュアルリガンド重ね合わせ）、3D PNG 出力を追加。',
+          en: 'Added live 4-char RCSB PDB ID fetch, local .pdb/.sdf structure upload (amber dual-ligand 3D overlay), and 1-click 3D PNG snapshot export.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Retrosynthesis & CRO',
+        text: {
+          zh: '新增多步逆合成断键树引擎与交互视图，对比 3 条合成路线与商业砌块估价，支持 CRO 采购 CSV 下载并一键写入 DMTA 看板 MAKE 列。',
+          ja: '3 ルート比較と市販試薬コスト見積を備えた多段階逆合成ツリーを追加し、CRO CSV 出力と DMTA MAKE 列への即時登録に対応。',
+          en: 'Added multi-step retrosynthesis disconnection tree comparing 3 ranked routes with commercial building-block pricing, CRO CSV export, and 1-click DMTA MAKE sync.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'Dashboard UX & Onboarding',
+        text: {
+          zh: '移除预测页冗余旧帕累托卡片，新增可持久化星标置顶模块栏与「仅看置顶」模式，并在顶栏和工作台上线 5 步 60 秒互动导览。',
+          ja: '予測ボードの重複パレートカードを撤去し、永続ピン留めバーと 5 ステップ 60 秒ガイドツアーを実装。',
+          en: 'Deduplicated the legacy Pareto card, added persistent star-pinned dashboard deck with Focus-Pinned mode, and launched a 5-step 60-second Guided Discovery Tour.',
+        },
+      },
+    ],
+    modules: [
+      'Wet-Lab Batch Calibration',
+      'Live RCSB PDB & 3D PNG',
+      'Retrosynthesis Tree & CRO',
+      'Pinned Deck & 60s Tour',
+    ],
+  },
+  {
+    version: 'v1.27.0',
+    date: '2026-12-19',
+    timestamp: '2026-12-19 01:15 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '药化 AI 副驾驶与工作流自动化、多目标帕累托前沿与 MMP ΔΔG 引擎、多角色协作批注与 DMTA 云看板、真实化学库脱盐清洗与实时 ChEMBL/PubChem 查新',
+      ja: '創薬化学 AI コパイロット＆コマンド自動実行、多目的パレート最適＆MMP ΔΔG 解析、多職種レビュー＆DMTA クラウド看板、化学ライブラリ脱塩・PAINS クレンジング＆リアルタイム ChEMBL/PubChem 類似検索',
+      en: 'MedChem AI Copilot & Action Executor, Multi-Objective Pareto Frontier & MMP ΔΔG Engine, Collaborative DMTA Kanban & Comments (Firestore), Batch SMILES Library Sanitizer & Live ChEMBL/PubChem FTO Lookup',
+    },
+    summary: {
+      zh: '重磅推出四大药物研发智能化与工程化能力升级：1）新增药化 AI 副驾驶（MedChem AI Copilot）侧边抽屉，支持中文/英文自然语言一键下发并真实执行多维筛选、Top 分子横向雷达对比、靶点切换、3D 对接、2D 画板改构、帕累托分析、脱盐清洗与 5 页汇报 Deck 等指令（支持本地毫秒级指令解析 + 服务端 Gemini Interactions API 深度药化推演）；2）在预测看板上线交互式多目标帕累托前沿散点图（自由切换 MoA/ΔG/LogS/Tox21/MPO/QED 坐标轴与 Front 1/2/3 分级）与匹配分子对（MMP / FEP-Proxy ΔΔG）量化表，支持一键将优势基团转化嫁接到头号先导分子并导入候选池重评；3）在研究历史页上线 Firestore 云端同步的多角色分子协作批注与 DMTA（Design → Make → Test → Analyze）四阶段研发看板，严格实施八大支柱安全规则并支持管理员全局团队视角；4）上线真实化学库批量清洗标准化管线（自动脱盐/去溶剂、规范去重、12 类 PAINS/Brenk 警示检测与清洗前后对比报告）以及分子浏览器实时 ChEMBL / PubChem 相似结构与 FTO 新颖性查新卡片。',
+      ja: '創薬ワークフローを加速する 4 大アップグレードを実装：1）自然言語コマンドで多軸フィルタ・レーダー比較・標的切替・3D ドッキング・2D スケッチャー等を即時実行できる創薬化学 AI コパイロット（ローカル即時実行＋サーバー側 Gemini Interactions API 推論）；2）任意 2 軸の多目的パレート最適フロントと MMP（FEP-Proxy ΔΔG）解析・優勢置換基のワンクリック導入；3）Firestore 同期対応の DMTA（Design/Make/Test/Analyze）看板と職種別レビューコメント（8 原則セキュリティルール適用）；4）バッチ SMILES 脱塩・重複除去・12 種 PAINS/Brenk 警告フィルタと、ライブ ChEMBL / PubChem 類似構造・FTO 検索を搭載しました。',
+      en: 'Ships 4 major medicinal-chemistry & collaborative workflow upgrades: (1) MedChem AI Copilot drawer executing natural-language commands (multi-axis filters, side-by-side compare, target switching, 3D docking, 2D sketcher, Pareto/MMP, sanitizer, boardroom deck) via both instant deterministic execution and server-side Gemini Interactions API; (2) Interactive 2D Multi-Objective Pareto Frontier (selectable MoA/ΔG/LogS/Tox21/MPO/QED axes, Front 1/2/3 ranking) and Matched Molecular Pair (MMP / FEP-Proxy ΔΔG) table with 1-click winning R-group grafting onto the lead molecule; (3) Firestore-synced Collaborative Molecule Tags, Role-Tagged Review Comments (MedChem/DMPK/Tox/Biology/Admin), and 4-stage DMTA Kanban hardened with Eight-Pillars security rules; (4) Batch SMILES Library Sanitizer (salt/solvent stripping, deduplication, 12 PAINS/Brenk structural alerts) plus Live ChEMBL / PubChem Structural Similarity & FTO Lookup.',
+    },
+    highlights: {
+      zh: [
+        '药化 AI 副驾驶与工作流指令自动化：顶部及工作台一键唤出侧边抽屉，支持自然语言直接操作多维漏斗筛选、多分子雷达对比、切换靶点、跳转 3D 对接/2D 画板/帕累托/DMTA 看板与 5 页汇报 Deck；提供「本地即时执行」与「Gemini AI 深度推演」双模式。',
+        '多目标帕累托前沿与匹配分子对（MMP / ΔΔG）量化引擎：自由切换 6 大药化指标双轴散点图，自动识别 Front 1 帕累托最优前沿；自动挖掘候选池中相似分子对的基团转化与 FEP-Proxy ΔΔG 结合能变化，点击「+基团」即可将该优势转化嫁接到头号先导并一键入池。',
+        '多角色协作批注、状态标签与 DMTA 研发看板（Firestore 云同步）：按 Design / Make / Test / Analyze 四列管理候选分子流转与 LEAD/BACKUP/SYNTHESIZE/REJECTED 状态标签，支持药化/DMPK/毒理/生物学分角色时间戳批注与管理员全局视角，并同步部署最新 Firestore 安全规则。',
+        '真实化学库批量清洗标准化管线 & 实时 ChEMBL/PubChem 查新：粘贴含 .Cl/.TFA/.[Na+] 盐、重复结构或 PAINS/Brenk 反应基团的原始库，自动脱盐去重并输出清洗前后统计报告后一键入池；分子浏览器新增实时 ChEMBL / PubChem 相似结构与最高临床阶段 FTO 查新。',
+      ],
+      ja: [
+        '創薬化学 AI コパイロット：自然言語からフィルタ・比較・標的切替・3D/2D・パレート・看板・クレンジングを直接実行（即時エンジン＋Gemini Interactions API）。',
+        '多目的パレート最適フロント＆MMP ΔΔG 解析：6 指標から 2 軸選択し Front 1/2/3 を可視化、優勢 R 基を先導分子へワンクリック適用。',
+        'DMTA 4 段階看板＆職種別コメント（Firestore クラウド同期）：LEAD/BACKUP 等のステータス管理と MedChem/DMPK/Tox レビューを厳格なルール下で同期。',
+        'バッチ SMILES 脱塩・重複除去・PAINS/Brenk クレンジングと、ライブ ChEMBL / PubChem 類似構造・FTO 照会を追加。',
+      ],
+      en: [
+        'MedChem AI Copilot & Action Executor: collapsible drawer translating natural-language queries into live workspace actions (multi-axis filtering, radar compare, target switching, 3D docking, 2D sketcher, Pareto/MMP, sanitizer, boardroom deck) with Instant Local and Gemini Interactions API modes.',
+        'Multi-Objective Pareto Frontier & MMP ΔΔG Analyzer: interactive 2D scatter plot across 6 selectable axes (MoA, ΔG, ESOL LogS, Safety, MPO, QED) with Front 1/2/3 classification and 1-click winning MMP R-group grafting onto the #1 lead.',
+        'Collaborative DMTA Kanban & Threaded Comments (Firestore Sync): Design → Make → Test → Analyze board with molecule status tags, MedChem/DMPK/Tox/Biology/Admin comments, Admin cross-team scope, and freshly deployed Eight-Pillars Firestore rules.',
+        'Batch SMILES Library Sanitizer & Live ChEMBL/PubChem FTO Lookup: automated salt/solvent stripping, canonical deduplication, 12 PAINS/Brenk structural alert checks with before/after report, plus real-time external analog similarity and clinical-phase novelty lookup.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'MedChem AI Copilot & Action Executor',
+        text: {
+          zh: '新增药化 AI 副驾驶侧边抽屉与 `/api/copilot/medchem`（Gemini Interactions API），支持自然语言解析并直接驱动工作台筛选、雷达对比与跨模块跳转。',
+          ja: '創薬化学 AI コパイロットと `/api/copilot/medchem`（Gemini Interactions API）を追加し、自然言語によるワークスペース自動操作を実現。',
+          en: 'Added MedChem AI Copilot drawer and server-side `/api/copilot/medchem` (Gemini Interactions API) executing live workspace filters, comparisons, and navigation actions.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Multi-Objective Pareto Frontier & MMP ΔΔG Analyzer',
+        text: {
+          zh: '新增 6 轴交互式帕累托前沿散点图（Front 1/2/3）与匹配分子对 MMP / FEP-Proxy ΔΔG 量化表，支持一键嫁接优势基团导入候选池。',
+          ja: '6 軸パレート最適フロントと MMP / FEP-Proxy ΔΔG 解析テーブル、優勢置換基のワンクリック適用機能を追加。',
+          en: 'Added interactive 6-axis Pareto Frontier scatter plot (Front 1/2/3) and Matched Molecular Pair (MMP / FEP-Proxy ΔΔG) table with 1-click lead analog grafting.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'DMTA Collaboration Kanban & Firestore Security Rules',
+        text: {
+          zh: '新增 Firestore 云端同步的 `/moleculeAnnotations` 与 `/comments` DMTA 四阶段协作看板与角色批注线程，并升级部署八大支柱安全规则。',
+          ja: 'Firestore 同期の `/moleculeAnnotations`・`/comments` DMTA 看板と職種別コメントを実装し、セキュリティルールをデプロイ。',
+          en: 'Added Firestore-backed DMTA Kanban (`/moleculeAnnotations` + `/comments`) with role-tagged threads, Admin team view, and deployed Eight-Pillars security rules.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Batch SMILES Library Sanitizer & Live ChEMBL/PubChem Lookup',
+        text: {
+          zh: '新增批量化学库脱盐/去重/12 类 PAINS-Brenk 清洗弹窗与受白名单保护的 `/api/external/chembl-similarity` 实时相似结构查新卡片。',
+          ja: 'バッチ SMILES 脱塩・重複除去・12 種 PAINS/Brenk 洗浄モーダルと `/api/external/chembl-similarity` リアルタイム類似検索カードを追加。',
+          en: 'Added Batch SMILES Library Sanitizer modal (salt stripping, deduplication, 12 PAINS/Brenk alerts) and allowlisted `/api/external/chembl-similarity` live FTO lookup card.',
+        },
+      },
+    ],
+    modules: [
+      'medchemCopilotEngine',
+      'MedChemCopilotDrawer',
+      'paretoMmpEngine',
+      'ParetoMmpAnalyzerCard',
+      'collaborationEngine',
+      'collaborationService',
+      'DmtaCollaborationKanbanCard',
+      'librarySanitizerEngine',
+      'LibrarySanitizerModal',
+      'LiveSimilarityLookupCard',
+    ],
+  },
+  {
+    version: 'v1.26.0',
+    date: '2026-12-18',
+    timestamp: '2026-12-18 05:45 PST',
+    releaseType: 'Minor',
+    category: 'science',
+    tag: {
+      zh: '历史版本 · 交互式 2D 分子画板与实时雷达、任意新靶点一键建项与真实 PDB/AlphaFold 3D 骨架、多条件组合漏斗与多分子横向雷达对比、精简/专家视图切换与 5 页立项汇报 Deck',
+      ja: '最新 · インタラクティブ 2D 分子スケッチャー＆リアルタイムレーダー、任意新規ターゲット作成＆実 PDB/AlphaFold 3D バックボーン、多軸フィルター＆多分子レーダー比較、精簡/エキスパート切替＆5 枚印刷対応ブリーフィング Deck',
+      en: 'Latest · Interactive 2D Molecule Sketcher & Live Radar, Custom Target Onboarding & Real PDB/AlphaFold 3D Cα Backbone, Multi-Axis Funnel Filter & Side-by-Side Radar Compare, Concise/Expert View Mode & Printable 5-Slide Boardroom Deck',
+    },
+    summary: {
+      zh: '全面升级药物化学家交互体验与多靶点扩展能力：新增交互式 2D 分子结构微调画板，支持点击原子替换元素、挂载 10 种常用药化 R 基团（-F / -CF3 / -OH / -OMe / -COOH / 吗啉 / 吡唑等）、撤销重做及实时靶点机制雷达打分与一键入池；支持任意新靶点（如 TYK2 / GLP-1R / KRAS G12D 等）一键拉取 AlphaFold/PDB 元数据建项，并在 3D 对接视图中真实加载 RCSB PDB / AlphaFold Cα 主链骨架丝带；升级百级候选池多条件组合漏斗（MW / LogS / Tox21 / MoA / 药化规则）、筛选子集 Excel 导出与 2–5 分子并排雷达对比弹窗；新增精简核心 / 完整专家全局视图切换与 5 页打印就绪立项汇报 Deck（支持一键 PDF 打印与 Markdown 导出）。',
+      ja: '創薬化学者の操作性と新規ターゲット拡張性を大幅強化：原子置換・10 種 R 基付加・Undo/Redo・リアルタイム 5 軸スコアレーダーを備えたインタラクティブ 2D 分子スケッチャーを実装；任意の UniProt/PDB から新規ターゲットを即時作成し、3D ドッキング画面に実 RCSB PDB／AlphaFold Cα 主鎖バックボーンを表示可能に；大規模候補プールの多軸ファネル絞り込み・抽出サブセット Excel 出力・2〜5 分子並列レーダー比較モーダルを追加；さらに精簡/エキスパート表示モード切替と印刷・PDF 対応の 5 スライド立項レポート Deck を搭載しました。',
+      en: 'Elevates medicinal-chemistry interactivity and multi-target versatility: adds an Interactive 2D Molecule Sketcher with atom element swapping, 10 MedChem R-group attachments (-F, -CF3, -OH, -OMe, -COOH, morpholine, pyrazole, etc.), undo/redo, live target-aware 5-axis property radar, and 1-click pool import; adds Custom Target Onboarding with live AlphaFold/PDB metadata lookup and real RCSB PDB / AlphaFold 3D Cα backbone ribbons in Docking; upgrades large-pool triage with multi-axis funnel filters, filtered-subset Excel export, and a 2–5 molecule side-by-side radar comparison modal; and introduces Concise Executive vs Full Expert view density toggle plus a print-ready 5-slide Boardroom Deck.',
+    },
+    highlights: {
+      zh: [
+        '交互式 2D 分子结构微调画板与实时打分雷达：点击任意原子即可切换元素（C/N/O/F/Cl/S）、挂载 10 种药化 R 基团或删除末端原子，支持完整撤销/重做，右侧实时渲染 5 轴靶点机制雷达与综合分/MoA/LogS/Tox21/4mM 倍数差值，满意后一键加入候选池并联动全页重算。',
+        '任意新靶点一键建项与真实 PDB / AlphaFold 3D Cα 主链加载：支持按基因名/UniProt/PDB 或常用预置（TYK2 / GLP-1R / KRAS G12D）自动推断靶点家族与口袋并持久化保存；服务端新增受严格白名单与载荷上限保护的 `/api/external/pdb-backbone` 通道，在 3D 对接场景真实渲染蛋白 Cα 主链丝带并支持一键显隐。',
+        '百级候选池多条件组合漏斗筛选与多分子横向雷达对比：支持 MW、ESOL LogS、Tox21 风险、临床机制分及仅看通过药化规则/非临床否决组合过滤，支持 25/50/100 分页、仅导出筛选子集 Excel，以及勾选 2–5 个分子弹出 2D 结构并排 + 叠加雷达 + 指标优胜高亮对比矩阵。',
+        '精简核心 / 完整专家视图切换与 5 页立项汇报 Deck：顶部一键在精简决策视图与全量专家分析视图间切换并持久化偏好；新增 5 页横版打印就绪（`print:break-after-page`）立项汇报 Deck（涵盖立项结论、靶点临床策略、Top 候选对比、3D 结合与合成路线、风险与下一步行动），支持一键打印 PDF 与 Markdown 导出。',
+      ],
+      ja: [
+        'インタラクティブ 2D 分子スケッチャー＆リアルタイム 5 軸レーダー：原子クリックで元素切替・10 種 R 基付加・Undo/Redo を行い、MPO・MoA・ESOL・Tox21 の増減を即時確認して候補プールへ追加。',
+        '任意新規ターゲット作成＆実 PDB/AlphaFold 3D バックボーン：遺伝子名・UniProt・PDB から新規ターゲットを作成・保存し、3D ドッキング画面で実 Cα リボン骨格を表示切替可能。',
+        '多軸ファネル絞り込み・抽出サブセット Excel 出力・2〜5 分子並列レーダー比較モーダルを追加。',
+        '精簡／エキスパート表示密度トグルと 5 スライド印刷・PDF 対応ブリーフィング Deck（Markdown 出力対応）を搭載。',
+      ],
+      en: [
+        'Interactive 2D Molecule Sketcher & Live Property Radar: click any atom to swap elements (C/N/O/F/Cl/S), attach 10 medicinal-chemistry R-groups, or prune terminal atoms with full undo/redo, live 5-axis target-aware radar delta feedback, and 1-click candidate pool import.',
+        'Custom Target Onboarding & Real PDB/AlphaFold 3D Cα Backbone: create and persist any new protein target (with quick TYK2 / GLP-1R / KRAS G12D presets and live AlphaFold/PDB metadata lookup) and render real RCSB PDB / AlphaFold Cα protein backbone ribbons in 3D Docking via a strict allowlisted bounded proxy.',
+        'Multi-Axis Funnel Filter, Filtered-Subset Excel Export & 2–5 Molecule Side-by-Side Radar Compare: combine MW, LogS, Tox21, MoA, and Lipinski/clinical-gate filters with 25/50/100 paging, filtered-subset .xlsx download, and a 2–5 molecule 2D grid + overlaid radar + winner-highlighted comparison modal.',
+        'Concise Executive vs Full Expert View Mode & Printable 5-Slide Boardroom Deck: persisted workspace density toggle plus a 5-slide print-ready (`print:break-after-page`) executive briefing deck with 1-click Print/PDF and Markdown export.',
+      ],
+    },
+    changes: [
+      {
+        kind: 'added',
+        module: 'Interactive 2D Molecule Sketcher & Live Target Radar',
+        text: {
+          zh: '新增图结构驱动的 2D 分子微调画板与实时靶点机制雷达，支持元素替换、10 种药化 R 基团挂载、撤销重做及一键入池。',
+          ja: 'グラフ構造ベースの 2D 分子スケッチャーとリアルタイム 5 軸ターゲットレーダー、Undo/Redo・候補プール即時追加を実装。',
+          en: 'Added graph-driven 2D molecule sketcher with element swaps, 10 MedChem R-groups, undo/redo, live 5-axis target-aware radar, and 1-click pool import.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Custom Target Onboarding & Real PDB/AlphaFold 3D Backbone',
+        text: {
+          zh: '新增任意新靶点一键建项弹窗与受严格校验保护的 `/api/external/pdb-backbone` 代理，3D 对接真实加载 RCSB PDB / AlphaFold Cα 主链骨架。',
+          ja: '任意新規ターゲット作成モーダルと検証済み `/api/external/pdb-backbone` 経由の実 PDB/AlphaFold 3D Cα バックボーン描画を追加。',
+          en: 'Added custom target onboarding modal and validated allowlisted `/api/external/pdb-backbone` endpoint rendering real RCSB PDB / AlphaFold Cα backbone ribbons in 3D Docking.',
+        },
+      },
+      {
+        kind: 'enhanced',
+        module: 'Multi-Axis Funnel Filter & Multi-Molecule Radar Compare',
+        text: {
+          zh: '升级候选池多条件组合漏斗滑块、筛选子集 Excel 导出与 2–5 分子并排 2D 结构 + 叠加雷达 + 指标优胜矩阵对比弹窗。',
+          ja: '候補プールの多軸ファネルフィルター、抽出サブセット Excel 出力、2〜5 分子並列 2D＋重ね合わせレーダー比較モーダルを追加。',
+          en: 'Added multi-axis funnel sliders (MW/LogS/Tox21/MoA/rules), filtered-subset .xlsx export, and a 2–5 molecule side-by-side 2D + overlaid radar comparison modal.',
+        },
+      },
+      {
+        kind: 'added',
+        module: 'Concise/Expert View Density & 5-Slide Boardroom Deck',
+        text: {
+          zh: '新增精简核心/完整专家全局密度切换（持久化）与 5 页打印就绪立项汇报 Deck（支持一键打印 PDF 与 Markdown 导出）。',
+          ja: '精簡／エキスパート表示モード切替（永続化）と 5 スライド印刷・PDF・Markdown 対応ブリーフィング Deck を追加。',
+          en: 'Added persisted Concise/Expert workspace density toggle and a print-ready 5-slide Boardroom Deck with Print/PDF and Markdown export.',
+        },
+      },
+    ],
+    modules: [
+      'interactiveSketcher',
+      'Interactive2DSketcherCard',
+      'customTargetEngine',
+      'CustomTargetOnboardingModal',
+      'MolecularDocking3DView',
+      'candidateFilterEngine',
+      'MultiMoleculeCompareModal',
+      'BoardroomSlideDeckModal',
+    ],
+  },
+  {
     version: 'v1.25.0',
     date: '2026-12-17',
     timestamp: '2026-12-17 17:42 PST',
     releaseType: 'Minor',
     category: 'science',
     tag: {
-      zh: '最新版本 · ChEMBL / PubMed / AlphaFold DB 实时联动、机制驱动定向分子改构器、3D 双配体 PLIP 矩阵与 PyMOL 导出、多表 Excel 档案与可撤销只读分享',
-      ja: '最新 · ChEMBL／PubMed／AlphaFold DB リアルタイム連携、作用機序主導の分子改構オプティマイザ、3D 双配体 PLIP マトリクス＆PyMOL 出力、多シート Excel ＆取消可能シェアリンク',
-      en: 'Latest · Live ChEMBL / PubMed / AlphaFold DB Integration, MoA-Guided Lead Optimizer, 3D Dual-Ligand PLIP Matrix & PyMOL Export, Multi-Sheet Excel & Revocable Read-Only Share Links',
+      zh: 'ChEMBL / PubMed / AlphaFold DB 实时联动、机制驱动定向分子改构器、3D 双配体 PLIP 矩阵与 PyMOL 导出、多表 Excel 档案与可撤销只读分享',
+      ja: 'ChEMBL／PubMed／AlphaFold DB リアルタイム連携、作用機序主導の分子改構オプティマイザ、3D 双配体 PLIP マトリクス＆PyMOL 出力、多シート Excel ＆取消可能シェアリンク',
+      en: 'Live ChEMBL / PubMed / AlphaFold DB Integration, MoA-Guided Lead Optimizer, 3D Dual-Ligand PLIP Matrix & PyMOL Export, Multi-Sheet Excel & Revocable Read-Only Share Links',
     },
     summary: {
       zh: '全面打通「公开权威生物医药数据接入 → 机制瓶颈定向改构 → 3D 结合模式精准对比 → 科研成果多表交付与决策审评分享」闭环：工作台实时联动 AlphaFold DB 与 PubMed，湿实验校准一键回填 ChEMBL 实测 IC50/Ki；新增机制驱动一键定向分子改构器自动修复 GCK/EGFR/PPARG/Mpro 临床瓶颈；3D 对接支持一键临床对照叠加、关键残基 PLIP 距离对比矩阵及 PyMOL 脚本导出；同步交付 4 工作表 Excel (.xlsx) 科研档案、Go / Hold / Kill 决策门控、可撤销免登录只读审评快照与 390px 移动端零横向溢出适配。',

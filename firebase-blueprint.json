@@ -475,6 +475,112 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MoleculeAnnotation": {
+      "title": "MoleculeAnnotation",
+      "description": "Collaborative medicinal-chemistry molecule card on the DMTA Kanban board with status tag, DMTA stage, MPO score, and review notes.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "targetSymbol": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "moleculeName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "smiles": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "tag": {
+          "type": "string",
+          "enum": ["LEAD", "BACKUP", "SYNTHESIZE", "REVIEWING", "REJECTED"]
+        },
+        "dmtaStage": {
+          "type": "string",
+          "enum": ["DESIGN", "MAKE", "TEST", "ANALYZE"]
+        },
+        "mpoScore": {
+          "type": "number"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "ownerEmail",
+        "targetSymbol",
+        "moleculeName",
+        "smiles",
+        "tag",
+        "dmtaStage",
+        "mpoScore",
+        "note",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MoleculeComment": {
+      "title": "MoleculeComment",
+      "description": "Append-only role-tagged review comment (MedChem, DMPK, Tox, Biology, Admin) attached to a parent MoleculeAnnotation.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorEmail": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "roleTag": {
+          "type": "string",
+          "enum": ["MedChem", "DMPK", "Tox", "Biology", "Admin"]
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "authorEmail",
+        "roleTag",
+        "body",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -519,6 +625,18 @@
         "$ref": "#/entities/ProgramCandidate"
       },
       "description": "Owner-scoped drug discovery program pipeline candidates with stage progression, Go/Hold/Kill decision gate, and review notes."
+    },
+    "/moleculeAnnotations/{annotationId}": {
+      "schema": {
+        "$ref": "#/entities/MoleculeAnnotation"
+      },
+      "description": "Owner-scoped collaborative molecule status tags and DMTA Kanban cards (Admin readable across team)."
+    },
+    "/moleculeAnnotations/{annotationId}/comments/{commentId}": {
+      "schema": {
+        "$ref": "#/entities/MoleculeComment"
+      },
+      "description": "Append-only role-tagged review comments scoped to an active parent MoleculeAnnotation."
     }
   }
 }

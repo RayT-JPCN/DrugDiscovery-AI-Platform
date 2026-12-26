@@ -26,6 +26,9 @@ import { ProcessChemRfqCard } from './ProcessChemRfqCard';
 import { StereochemistryLabCard } from './StereochemistryLabCard';
 import { CovalentWarheadLabCard } from './CovalentWarheadLabCard';
 import { VisualFragmentBuilderCard } from './VisualFragmentBuilderCard';
+import { Interactive2DSketcherCard } from './Interactive2DSketcherCard';
+import { LiveSimilarityLookupCard } from './LiveSimilarityLookupCard';
+import { RetrosynthesisTreeCard } from './RetrosynthesisTreeCard';
 import { useI18n } from '../i18n/I18nContext';
 import { getLocalizedPresets } from '../i18n/localizedDatasets';
 import { V111_COPY } from '../i18n/v111Translations';
@@ -477,6 +480,33 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
           })}
         </div>
       </section>
+
+      {analysis && (
+        <Interactive2DSketcherCard
+          parentSmiles={analysis.descriptors.canonicalSmiles}
+          parentName={displayAnalysisName || analysis.moleculeId}
+          activeTarget={activeTarget}
+          onAddToPool={onAddToWorkspace}
+          onSyncExplorer={(nextName, nextSmiles) => {
+            setMolName(nextName);
+            setSmilesInput(nextSmiles);
+            const parsed = analyzeMolecule(nextSmiles, { name: nextName });
+            if (parsed.success) {
+              setAnalysis(parsed);
+            }
+          }}
+        />
+      )}
+
+      {analysis && (
+        <LiveSimilarityLookupCard
+          smiles={analysis.descriptors.canonicalSmiles}
+          moleculeName={displayAnalysisName || analysis.moleculeId}
+          onAddAnalogToPool={(name, smiles) => {
+            onAddToWorkspace(name, smiles);
+          }}
+        />
+      )}
 
       {analysis && quickPredictions && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -1117,6 +1147,14 @@ export const MolecularExplorer: React.FC<MolecularExplorerProps> = ({
 
       {analysis && (
         <ProcessChemRfqCard
+          smiles={analysis.descriptors.canonicalSmiles}
+          moleculeName={displayAnalysisName}
+          targetSymbol={activeTarget.symbol}
+        />
+      )}
+
+      {analysis && (
+        <RetrosynthesisTreeCard
           smiles={analysis.descriptors.canonicalSmiles}
           moleculeName={displayAnalysisName}
           targetSymbol={activeTarget.symbol}

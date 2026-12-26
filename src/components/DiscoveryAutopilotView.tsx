@@ -1,19 +1,25 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { APP_VERSION } from '../data/versionNotes';
+import { exportSingleMoleculeSdf } from '../scientific/chemExport';
 import {
   AlertTriangle,
   Archive,
   ArrowRight,
   Atom,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Dna,
   FileCheck2,
+  FileText,
   FlaskConical,
   Loader2,
   Pin,
   Play,
   Presentation,
   Rocket,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Target,
@@ -56,25 +62,73 @@ import { ClinicalEfficacyWaterfallCard } from './ClinicalEfficacyWaterfallCard';
 import { CommercialAccessCard } from './CommercialAccessCard';
 import { PrintableDossierModal } from './PrintableDossierModal';
 import { RoleFocusBar } from './RoleFocusBar';
+import { ReproducibilityTrustBar } from './ReproducibilityTrustBar';
+import { RankingConsistencyPanel } from './RankingConsistencyPanel';
+import {
+  createElnBatchFromWetLabPlan,
+  type ElnBatchRecord,
+  type TppRuleProfile,
+} from '../scientific/v130PortfolioElnEngine';
 import { SectionTocNavigator, type TocSectionItem } from './SectionTocNavigator';
 import {
   isDisciplineVisible,
   ROLE_FOCUS_STORAGE_KEY,
   type RoleFocusPreset,
 } from '../scientific/v120Engine';
+import { buildRetrosynthesisPlan } from '../scientific/retrosynthesisTreeEngine';
+import { buildCroRfqBriefMarkdown, buildPubChemSearchUrl } from '../scientific/v133Engine';
 import {
+  analyzeChiralityAndSaBreakdown,
+  assessTargetDruggabilityAdvice,
+  buildMarkushPatentSearchBrief,
+  buildStandardizedExportFilename,
+  buildWetLabExperimentDesignPlan,
+  runCrossTargetConsistencyAudit,
+  type CrossTargetConsistencyReport,
+} from '../scientific/v129ReliabilityEngine';
+import {
+  buildDeterministicRescoreCandidates,
+  computeSafetyStarRating,
+  computeSynthesisFeasibility,
   CURATED_DISEASE_PRESETS,
+  rankDryLabSummaries,
   runAutomatedDryLabAutopilot,
   targetCandidateToProteinTarget,
   validateDeNovoCandidates,
   type DeNovoValidatedCandidate,
   type DiscoveredTargetCandidate,
   type DiscoveryModality,
+  type DryLabRankingMode,
   type ExecutiveDryLabDossier,
+  type GenerationSourceMode,
 } from '../scientific/discoveryEngine';
 import type { MultiRoundEvolutionResult } from '../scientific/v114Engine';
 import { evaluateBcsAndFormulation, type BcsClass } from '../scientific/v115Engine';
 import type { CandidateEvaluation, CandidateInputItem, ProteinTarget } from '../scientific/types';
+import { BioAnchorEvidenceCard } from './BioAnchorEvidenceCard';
+import {
+  DeNovoConstraintStreamPanel,
+  type StreamedDeNovoResult,
+} from './DeNovoConstraintStreamPanel';
+import {
+  DEFAULT_MEDCHEM_CONSTRAINTS,
+  evaluateMedChemConstraints,
+  type BioAnchorBundle,
+  type MedChemHardConstraints,
+} from '../scientific/v132Engine';
+import {
+  DEFAULT_DENOVO_SEED,
+  normalizeDeNovoSeed,
+} from '../scientific/deNovoDeterminism';
+import {
+  resolvePipelinePromotionPayload,
+  type AdoptedEvolutionState,
+} from '../scientific/pipelinePromotion';
+import {
+  clearDiscoverySessionDraft,
+  loadDiscoverySessionDraft,
+  saveDiscoverySessionDraft,
+} from '../scientific/v137PlatformUpgrades';
 
 interface DiscoveryAutopilotViewProps {
   onLoadIntoWorkspace: (
@@ -111,6 +165,11 @@ interface DiscoveryAutopilotViewProps {
     diseaseQuery?: string;
     totalCandidates?: number;
   }) => void;
+  autoArchiveEnabled?: boolean;
+  onToggleAutoArchive?: () => void;
+  activeTppProfile?: TppRuleProfile;
+  elnBatches?: ElnBatchRecord[];
+  onCreateElnBatch?: (batch: ElnBatchRecord) => void;
 }
 
 type StageState = 'idle' | 'running' | 'done';
@@ -126,8 +185,14 @@ interface TargetApiResponse {
 
 interface DeNovoApiResponse {
   sourceMode: 'gemini-live' | 'live-db-deterministic';
+  isFallbackTemplate?: boolean;
+  fallbackCount?: number;
   modelName?: string | null;
   aiNotice?: string | null;
+  seed?: number;
+  deterministicMode?: boolean;
+  seedFingerprint?: string;
+  reproducedFromSeedCache?: boolean;
   candidates: DeNovoValidatedCandidate[];
   error?: string;
 }
@@ -139,8 +204,14 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
   onPinMolecule,
   pinnedSmilesSet,
   onOpenBriefingDeck,
+  autoArchiveEnabled = true,
+  onToggleAutoArchive,
+  activeTppProfile,
+  elnBatches = [],
+  onCreateElnBatch,
 }) => {
   const { locale } = useI18n();
+  const [createdElnBatchId, setCreatedElnBatchId] = useState<string | null>(null);
   const copy = V113_COPY[locale].autopilot;
   const v116Focus = V116_COPY[locale].compareAndFocus;
   const v118Briefing = V118_COPY[locale].briefingDeck;
@@ -169,23 +240,207 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
   const [deNovoCandidates, setDeNovoCandidates] = useState<DeNovoValidatedCandidate[]>([]);
   const [dossier, setDossier] = useState<ExecutiveDryLabDossier | null>(null);
   const [evolution, setEvolution] = useState<MultiRoundEvolutionResult | null>(null);
+  const [adoptedEvolution, setAdoptedEvolution] = useState<AdoptedEvolutionState | null>(null);
+  const [promoteBaselineOverride, setPromoteBaselineOverride] = useState<boolean>(false);
+  const [lastPromotedNotice, setLastPromotedNotice] = useState<string | null>(null);
   const [inspectedMoleculeId, setInspectedMoleculeId] = useState<string | null>(null);
 
   const [loadedToast, setLoadedToast] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
+  const [autoArchivedNotice, setAutoArchivedNotice] = useState<string | null>(null);
+  const [autoArchiveBlockedNotice, setAutoArchiveBlockedNotice] = useState<string | null>(null);
+  const [showDeepExpertModules, setShowDeepExpertModules] = useState<boolean>(false);
+
+  // v1.31.0: Execution mode clarity (#17), Fallback provenance (#15a), Rescore-only degraded mode (#15b), Safety-First sort (#16), Inline consistency audit (#11)
+  const [executionMode, setExecutionMode] = useState<'step_by_step' | 'full_autopilot'>('step_by_step');
+  const [deNovoSourceMode, setDeNovoSourceMode] = useState<GenerationSourceMode | null>(null);
+  const [rankingMode, setRankingMode] = useState<DryLabRankingMode>('balanced_mpo');
+  const [rescorePanelOpen, setRescorePanelOpen] = useState<boolean>(false);
+  const [rescoreSmilesText, setRescoreSmilesText] = useState<string>(
+    'CMPD-Ref-01, Cc1cc(C(=O)NC2Cc3ccc(F)cc3OCC2=O)no1\nCMPD-Ref-02, Fc1ccc(CC(=O)N2CCc3cc(c4nnc(C)o4)ccc32)cc1'
+  );
+  const [consistencyAuditResult, setConsistencyAuditResult] = useState<CrossTargetConsistencyReport | null>(null);
+  // v1.32.0: Hard MedChem constraints, SSE streaming, and real-time external bio-anchoring
+  const [hardConstraints, setHardConstraints] = useState<MedChemHardConstraints>(
+    () => ({ ...DEFAULT_MEDCHEM_CONSTRAINTS.selective_kinase })
+  );
+  const [bioAnchorBundle, setBioAnchorBundle] = useState<BioAnchorBundle | null>(null);
+  const [scaffoldLockToast, setScaffoldLockToast] = useState<string | null>(null);
+  const [deNovoSeed, setDeNovoSeed] = useState<number>(DEFAULT_DENOVO_SEED);
+  const [deterministicDeNovoMode, setDeterministicDeNovoMode] = useState<boolean>(true);
+  const [lastSeedFingerprint, setLastSeedFingerprint] = useState<string | null>(null);
+  const [lastSeedReplayHit, setLastSeedReplayHit] = useState<boolean>(false);
+  const [restoredFromDraftAt, setRestoredFromDraftAt] = useState<string | null>(null);
+  const [sessionHydrated, setSessionHydrated] = useState<boolean>(false);
+
+  // Hydrate Discovery session across full browser reloads (F5)
+  useEffect(() => {
+    const draft = loadDiscoverySessionDraft();
+    if (draft && (draft.targets.length > 0 || draft.deNovoCandidates.length > 0)) {
+      setDiseaseQuery(draft.diseaseQuery);
+      setModality(draft.modality);
+      setStages(draft.stages);
+      setSourceBadgeMode(draft.sourceBadgeMode);
+      setAiNotice(draft.aiNotice);
+      setTargets(draft.targets);
+      setSelectedTargetId(draft.selectedTargetId);
+      setDeNovoCandidates(draft.deNovoCandidates);
+      setDeNovoSourceMode(draft.deNovoSourceMode);
+      setDeNovoSeed(draft.deNovoSeed);
+      setDeterministicDeNovoMode(draft.deterministicDeNovoMode);
+      setLastSeedFingerprint(draft.lastSeedFingerprint);
+      setLastSeedReplayHit(draft.lastSeedReplayHit);
+      if (draft.hardConstraints) {
+        setHardConstraints(draft.hardConstraints);
+      }
+      setRankingMode(draft.rankingMode);
+      setEvolution(draft.evolution);
+      setAdoptedEvolution(draft.adoptedEvolution);
+      setPromoteBaselineOverride(draft.promoteBaselineOverride);
+
+      if (draft.hasDossier && draft.targets.length > 0 && draft.deNovoCandidates.length > 0) {
+        const chosenTarget =
+          draft.targets.find((t) => t.targetId === draft.selectedTargetId) ?? draft.targets[0];
+        if (chosenTarget) {
+          const proteinTarget = targetCandidateToProteinTarget(chosenTarget);
+          const rebuilt = runAutomatedDryLabAutopilot(
+            proteinTarget,
+            draft.deNovoCandidates,
+            draft.modality
+          );
+          setDossier(rebuilt);
+          setInspectedMoleculeId(draft.inspectedMoleculeId ?? rebuilt.lead.evaluation.moleculeId);
+        }
+      } else {
+        setInspectedMoleculeId(draft.inspectedMoleculeId);
+      }
+      setRestoredFromDraftAt(draft.savedAtIso);
+    }
+    setSessionHydrated(true);
+  }, []);
+
+  // Persist Discovery session draft whenever active progress updates
+  useEffect(() => {
+    if (!sessionHydrated) return;
+    if (targets.length === 0 && deNovoCandidates.length === 0 && !dossier && !evolution) return;
+    saveDiscoverySessionDraft({
+      version: 1,
+      savedAtIso: new Date().toISOString(),
+      diseaseQuery,
+      modality,
+      stages,
+      sourceBadgeMode,
+      aiNotice,
+      targets,
+      selectedTargetId,
+      deNovoCandidates,
+      deNovoSourceMode,
+      deNovoSeed,
+      deterministicDeNovoMode,
+      lastSeedFingerprint,
+      lastSeedReplayHit,
+      hardConstraints,
+      rankingMode,
+      inspectedMoleculeId,
+      evolution,
+      adoptedEvolution,
+      promoteBaselineOverride,
+      hasDossier: Boolean(dossier),
+    });
+  }, [
+    sessionHydrated,
+    diseaseQuery,
+    modality,
+    stages,
+    sourceBadgeMode,
+    aiNotice,
+    targets,
+    selectedTargetId,
+    deNovoCandidates,
+    deNovoSourceMode,
+    deNovoSeed,
+    deterministicDeNovoMode,
+    lastSeedFingerprint,
+    lastSeedReplayHit,
+    hardConstraints,
+    rankingMode,
+    inspectedMoleculeId,
+    evolution,
+    adoptedEvolution,
+    promoteBaselineOverride,
+    dossier,
+  ]);
+
+  const handleResetDiscoverySession = () => {
+    clearDiscoverySessionDraft();
+    setStages(['idle', 'idle', 'idle', 'idle', 'idle']);
+    setTargets([]);
+    setSelectedTargetId(null);
+    setDeNovoCandidates([]);
+    setDossier(null);
+    setEvolution(null);
+    setAdoptedEvolution(null);
+    setPromoteBaselineOverride(false);
+    setInspectedMoleculeId(null);
+    setSourceBadgeMode(null);
+    setDeNovoSourceMode(null);
+    setAiNotice(null);
+    setErrorMsg(null);
+    setAutoArchivedNotice(null);
+    setAutoArchiveBlockedNotice(null);
+    setLastPromotedNotice(null);
+    setRestoredFromDraftAt(null);
+  };
 
   const selectedTarget = useMemo(
     () => targets.find((t) => t.targetId === selectedTargetId) ?? targets[0] ?? null,
     [targets, selectedTargetId]
   );
 
+  const displayedCandidates = useMemo(() => {
+    if (!dossier) return [];
+    return rankDryLabSummaries(dossier.rankedCandidates, rankingMode);
+  }, [dossier, rankingMode]);
+
+  const displayedLead = displayedCandidates[0] ?? dossier?.lead ?? null;
+
   const inspectedSummary = useMemo(() => {
-    if (!dossier) return null;
+    if (!dossier || !displayedLead) return null;
     return (
-      dossier.rankedCandidates.find((c) => c.evaluation.moleculeId === inspectedMoleculeId) ??
-      dossier.lead
+      displayedCandidates.find((c) => c.evaluation.moleculeId === inspectedMoleculeId) ??
+      displayedLead
     );
-  }, [dossier, inspectedMoleculeId]);
+  }, [dossier, displayedCandidates, displayedLead, inspectedMoleculeId]);
+
+  const wetLabDesignPlan = useMemo(
+    () => (dossier ? buildWetLabExperimentDesignPlan(dossier) : null),
+    [dossier]
+  );
+
+  const downloadMarkushBriefFor = (
+    targetObj: ProteinTarget,
+    molName: string,
+    smiles: string,
+    maxTanimoto: number,
+    nearestDrug: string,
+    tag: string
+  ) => {
+    const md = buildMarkushPatentSearchBrief({
+      moleculeName: molName,
+      smiles,
+      target: targetObj,
+      maxTanimoto,
+      nearestDrug,
+    });
+    const filename = buildStandardizedExportFilename(targetObj.symbol, `Markush_Brief_${tag}`, 'md');
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const [activeDiscTocId, setActiveDiscTocId] = useState<string | null>(null);
   const [roleFocus, setRoleFocus] = useState<RoleFocusPreset>(() => {
@@ -206,6 +461,17 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
       // ignore storage errors
     }
   };
+
+  useEffect(() => {
+    const onGlobalRole = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail && ['all', 'medchem', 'dmpk', 'cmc', 'clinical'].includes(detail)) {
+        setRoleFocus(detail as RoleFocusPreset);
+      }
+    };
+    window.addEventListener('dd:global-role-change', onGlobalRole);
+    return () => window.removeEventListener('dd:global-role-change', onGlobalRole);
+  }, []);
 
   const discoveryTocItems = useMemo<TocSectionItem[]>(() => {
     const raw: Array<TocSectionItem & { visible: boolean }> = [
@@ -268,6 +534,7 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
     targetCand: DiscoveredTargetCandidate,
     mod: DiscoveryModality
   ): Promise<DeNovoValidatedCandidate[]> => {
+    const normalizedSeed = normalizeDeNovoSeed(deNovoSeed);
     const resp = await fetch('/api/discovery/denovo', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -278,18 +545,23 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
         bindingPocketNote: targetCand.bindingPocketNote,
         modality: mod,
         locale,
+        seed: normalizedSeed,
+        deterministicMode: deterministicDeNovoMode,
       }),
     });
     const data = (await resp.json()) as DeNovoApiResponse;
     if (!resp.ok || !Array.isArray(data.candidates) || data.candidates.length === 0) {
       throw new Error(data.error || 'De novo generation failed');
     }
-    if (data.sourceMode === 'gemini-live') {
-      setSourceBadgeMode('gemini-live');
-    }
-    if (data.aiNotice) {
-      setAiNotice(data.aiNotice);
-    }
+    const isFallback =
+      Boolean(data.isFallbackTemplate) ||
+      data.sourceMode !== 'gemini-live' ||
+      data.candidates.some((c) => c.isFallbackTemplate);
+    setSourceBadgeMode(data.sourceMode);
+    setDeNovoSourceMode(isFallback ? 'template-fallback' : 'gemini-live');
+    setAiNotice(data.aiNotice ?? null);
+    setLastSeedFingerprint(data.seedFingerprint ?? null);
+    setLastSeedReplayHit(Boolean(data.reproducedFromSeedCache));
     setDeNovoCandidates(data.candidates);
     return data.candidates;
   };
@@ -303,31 +575,183 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
     const result = runAutomatedDryLabAutopilot(proteinTarget, cands, mod);
     setDossier(result);
     setEvolution(null);
+    setAdoptedEvolution(null);
+    setPromoteBaselineOverride(false);
+    setConsistencyAuditResult(null);
     setInspectedMoleculeId(result.lead.evaluation.moleculeId);
+    setShowDeepExpertModules(false);
+
+    // v1.31.0 (#15c): Block auto-archiving for fallback templates so non-target-specific templates never pollute Research History
+    if (result.hasFallbackTemplates) {
+      setAutoArchivedNotice(null);
+      setAutoArchiveBlockedNotice(
+        locale === 'en'
+          ? `Auto-archive blocked for ${result.target.symbol}: candidates contain fallback MedChem templates (not live de novo). Use manual Save to History only if intentionally archiving a baseline.`
+          : `已自动阻断归档（${result.target.symbol}）：当前候选包含模板回退分子，系统已拦截自动写入历史对比库，避免污染真实 de novo 成果；如确需留存基线请手动点击「保存至历史」。`
+      );
+    } else if (autoArchiveEnabled) {
+      setAutoArchiveBlockedNotice(null);
+      const items: CandidateInputItem[] = result.rankedCandidates.map((c) => ({
+        id: c.evaluation.moleculeId,
+        name: c.evaluation.name,
+        smiles: c.evaluation.smiles,
+      }));
+      if (result.autoOptimization.improved) {
+        items.unshift({
+          id: 'DNV-OPT-01',
+          name: result.autoOptimization.optimizedName,
+          smiles: result.autoOptimization.optimizedSmiles,
+        });
+      }
+      const autoGoal = `[AI Discovery Auto-Archive] ${diseaseQuery.trim()} -> Target ${result.target.symbol} (${result.target.uniprotId})`;
+      void onSaveDiscoveryRun(result.target, items.slice(0, 12), autoGoal)
+        .then(() => {
+          setAutoArchivedNotice(
+            locale === 'en'
+              ? `Auto-archived ${result.target.symbol} (${items.length} candidates) to Research History.`
+              : `已自动归档 ${result.target.symbol}（${items.length} 个候选分子）至历史对比库，防止刷新或切换靶点丢失。`
+          );
+        })
+        .catch(() => {
+          // ignore silent background errors; manual save remains available
+        });
+    } else {
+      setAutoArchivedNotice(null);
+      setAutoArchiveBlockedNotice(null);
+    }
+
     return result;
   };
 
-  const handleAdoptEvolvedLead = (evolvedName: string, evolvedSmiles: string) => {
+  const handleRunDeterministicRescoreOnly = () => {
+    if (!selectedTarget) return;
+    setErrorMsg(null);
+    const parsed = buildDeterministicRescoreCandidates(
+      selectedTarget.symbol,
+      rescoreSmilesText,
+      modality
+    );
+    if (parsed.length === 0) {
+      setErrorMsg(
+        locale === 'en'
+          ? 'Please enter at least one valid SMILES string (one per line, optional "Name, SMILES").'
+          : '请至少输入 1 条有效 SMILES（每行一条，支持「分子名称, SMILES」格式）。'
+      );
+      return;
+    }
+    setDeNovoSourceMode('deterministic-rescore');
+    setDeNovoCandidates(parsed);
+    setStages(['done', 'done', 'running', 'running', 'running']);
+    try {
+      executeDryLab(selectedTarget, parsed, modality);
+      setStages(['done', 'done', 'done', 'done', 'done']);
+      setRescorePanelOpen(false);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Deterministic rescore failed');
+    }
+  };
+
+  const handleResetAllSession = () => {
+    setErrorMsg(null);
+    setAiNotice(null);
+    setSourceBadgeMode(null);
+    setDeNovoSourceMode(null);
+    setTargets([]);
+    setSelectedTargetId(null);
+    setDeNovoCandidates([]);
+    setDossier(null);
+    setEvolution(null);
+    setInspectedMoleculeId(null);
+    setAutoArchivedNotice(null);
+    setAutoArchiveBlockedNotice(null);
+    setConsistencyAuditResult(null);
+    setShowDeepExpertModules(false);
+    setStages(['idle', 'idle', 'idle', 'idle', 'idle']);
+  };
+
+  const handleResetStage1 = () => {
+    setTargets([]);
+    setSelectedTargetId(null);
+    setDeNovoCandidates([]);
+    setDeNovoSourceMode(null);
+    setDossier(null);
+    setEvolution(null);
+    setAutoArchivedNotice(null);
+    setAutoArchiveBlockedNotice(null);
+    setConsistencyAuditResult(null);
+    setStages(['idle', 'idle', 'idle', 'idle', 'idle']);
+  };
+
+  const handleResetStage2 = () => {
+    setDeNovoCandidates([]);
+    setDeNovoSourceMode(null);
+    setDossier(null);
+    setEvolution(null);
+    setAutoArchivedNotice(null);
+    setAutoArchiveBlockedNotice(null);
+    setConsistencyAuditResult(null);
+    setStages([targets.length > 0 ? 'done' : 'idle', 'idle', 'idle', 'idle', 'idle']);
+  };
+
+  const handleResetStage3 = () => {
+    setDossier(null);
+    setEvolution(null);
+    setAutoArchivedNotice(null);
+    setAutoArchiveBlockedNotice(null);
+    setConsistencyAuditResult(null);
+    setShowDeepExpertModules(false);
+    setStages([
+      targets.length > 0 ? 'done' : 'idle',
+      deNovoCandidates.length > 0 ? 'done' : 'idle',
+      'idle',
+      'idle',
+      'idle',
+    ]);
+  };
+
+  const handleAdoptEvolvedLead = (
+    evolvedName: string,
+    evolvedSmiles: string,
+    adoptedRound?: number
+  ) => {
     if (!selectedTarget) return;
     const validated = validateDeNovoCandidates([
       {
         name: evolvedName,
         smiles: evolvedSmiles,
-        designRationale: 'Adopted from Multi-Round AI Lead Evolution (R1-R3)',
+        designRationale: `Adopted from Multi-Round AI Lead Evolution (${adoptedRound ? `R${adoptedRound}` : 'R1-R3'})`,
         mechanismHypothesis: 'Liability-remediated optimized lead',
         scaffoldClass: 'Evolved Lead Series',
       },
     ]);
     if (validated.length === 0) return;
+    const adoptedCanon = validated[0].canonicalSmiles;
     const merged = [
       validated[0],
-      ...deNovoCandidates.filter((c) => c.canonicalSmiles !== validated[0].canonicalSmiles),
+      ...deNovoCandidates.filter((c) => c.canonicalSmiles !== adoptedCanon),
     ].slice(0, 8);
     setDeNovoCandidates(merged);
     const proteinTarget = targetCandidateToProteinTarget(selectedTarget);
     const updatedDossier = runAutomatedDryLabAutopilot(proteinTarget, merged, modality);
     setDossier(updatedDossier);
-    setInspectedMoleculeId(updatedDossier.lead.evaluation.moleculeId);
+    // Lock inspectedMoleculeId onto the explicitly adopted evolved molecule (never revert to R0 baseline)
+    const adoptedEntry = updatedDossier.rankedCandidates.find(
+      (c) => c.evaluation.smiles === adoptedCanon || c.evaluation.name === evolvedName
+    );
+    setInspectedMoleculeId(
+      adoptedEntry?.evaluation.moleculeId ?? updatedDossier.lead.evaluation.moleculeId
+    );
+    const inferredRound =
+      adoptedRound ??
+      evolution?.rounds.find((r) => r.round > 0 && r.smiles === adoptedCanon)?.round ??
+      evolution?.bestSnapshot.round ??
+      1;
+    setAdoptedEvolution({
+      round: inferredRound,
+      name: evolvedName,
+      smiles: adoptedCanon,
+    });
+    setPromoteBaselineOverride(false);
   };
 
   const handleDiscoverTargetsOnly = async () => {
@@ -487,14 +911,49 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{copy.subtitle}</p>
           </div>
 
-          {sourceBadgeMode && (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-medium text-teal-300 shrink-0">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>
-                {sourceBadgeMode === 'gemini-live' ? copy.sourceAiBadge : copy.sourceLiveDbBadge}
-              </span>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onToggleAutoArchive && (
+              <button
+                type="button"
+                data-testid="autopilot-auto-archive-toggle"
+                onClick={onToggleAutoArchive}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                  autoArchiveEnabled
+                    ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/25'
+                    : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>
+                  {autoArchiveEnabled
+                    ? locale === 'en'
+                      ? 'Auto-Archive: ON'
+                      : '自动归档：已开启'
+                    : locale === 'en'
+                      ? 'Auto-Archive: OFF'
+                      : '自动归档：已关闭'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="autopilot-reset-all-btn"
+              onClick={handleResetAllSession}
+              disabled={isBusy}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-600 text-[11px] font-semibold text-slate-100 cursor-pointer transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-sky-300" />
+              <span>{locale === 'en' ? 'New Session / Reset' : '新建会话 / 重置全流程'}</span>
+            </button>
+            {sourceBadgeMode && (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-medium text-teal-300 shrink-0">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>
+                  {sourceBadgeMode === 'gemini-live' ? copy.sourceAiBadge : copy.sourceLiveDbBadge}
+                </span>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Curated Disease Preset Chips */}
@@ -568,34 +1027,95 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
               data-testid="discover-targets-btn"
               disabled={isBusy}
               onClick={() => void handleDiscoverTargetsOnly()}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-600 text-xs font-semibold text-white transition-colors cursor-pointer"
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg disabled:opacity-50 border text-xs font-semibold transition-colors cursor-pointer ${
+                executionMode === 'step_by_step'
+                  ? 'bg-teal-500 hover:bg-teal-400 text-slate-950 border-teal-400 shadow-sm'
+                  : 'bg-slate-800 hover:bg-slate-700 text-white border-slate-600'
+              }`}
             >
-              <Target className="w-3.5 h-3.5 text-teal-300" />
-              <span className="truncate">{copy.discoverTargetsBtn}</span>
+              <Target className={`w-3.5 h-3.5 ${executionMode === 'step_by_step' ? 'text-slate-950' : 'text-teal-300'}`} />
+              <span className="truncate">
+                {locale === 'en' ? '1. Discover Targets (Stage 1 Only)' : '1. 仅挖掘靶点（仅 Stage 1）'}
+              </span>
             </button>
           </div>
         </div>
 
-        {/* Primary 1-Click End-to-End Dry-Lab Autopilot CTA */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-          <button
-            type="button"
-            data-testid="run-full-autopilot-btn"
-            disabled={isBusy}
-            onClick={() => void handleRunFullAutopilot()}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-teal-500 hover:bg-teal-400 disabled:opacity-60 text-slate-950 text-sm font-bold transition-colors cursor-pointer shadow-sm"
-          >
-            {isBusy ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Play className="w-4 h-4 fill-current" />
-            )}
-            <span>{isBusy ? copy.runningAutopilot : copy.runFullAutopilotBtn}</span>
-          </button>
+        {/* v1.31.0 (#17): Explicit Step-by-Step vs Full Autopilot Mode Control */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-1 border-t border-slate-800/80">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              data-testid="autopilot-execution-mode-toggle"
+              className="inline-flex items-center rounded-lg bg-slate-950 p-0.5 border border-slate-700 text-[11px]"
+            >
+              <button
+                type="button"
+                data-testid="mode-step-by-step-btn"
+                onClick={() => setExecutionMode('step_by_step')}
+                className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                  executionMode === 'step_by_step'
+                    ? 'bg-teal-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                {locale === 'en' ? 'Step-by-Step (Default)' : '分步可控模式（默认）'}
+              </button>
+              <button
+                type="button"
+                data-testid="mode-full-autopilot-btn"
+                onClick={() => setExecutionMode('full_autopilot')}
+                className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                  executionMode === 'full_autopilot'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                {locale === 'en' ? 'Full Auto (Stage 1→5)' : '全自动模式（Stage 1→5）'}
+              </button>
+            </div>
 
-          {aiNotice && (
-            <p className="text-[11px] text-amber-300/90 max-w-xl">{aiNotice}</p>
-          )}
+            <button
+              type="button"
+              data-testid="run-full-autopilot-btn"
+              disabled={isBusy}
+              onClick={() => {
+                setExecutionMode('full_autopilot');
+                void handleRunFullAutopilot();
+              }}
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg disabled:opacity-60 text-xs sm:text-sm font-bold transition-colors cursor-pointer shadow-sm ${
+                executionMode === 'full_autopilot'
+                  ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                  : 'bg-slate-800 hover:bg-slate-700 text-teal-300 border border-teal-500/40'
+              }`}
+            >
+              {isBusy ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Play className="w-4 h-4 fill-current" />
+              )}
+              <span>
+                {isBusy
+                  ? copy.runningAutopilot
+                  : locale === 'en'
+                    ? 'Run Full Pipeline (Stage 1→5)'
+                    : '一键全流程（自动执行 Stage 1→5）'}
+              </span>
+            </button>
+          </div>
+
+          <div className="text-[11px] text-slate-400 max-w-xl">
+            {aiNotice ? (
+              <span className="text-amber-300/95">{aiNotice}</span>
+            ) : executionMode === 'step_by_step' ? (
+              locale === 'en'
+                ? 'Step-by-Step active: "Discover Targets" runs Stage 1 only so you can inspect and pick targets before Stage 2.'
+                : '当前为分步可控模式：点击「仅挖掘靶点」只执行 Stage 1，便于手动筛选靶点后再进入 Stage 2。'
+            ) : (
+              locale === 'en'
+                ? 'Full Auto runs Stage 1→5 sequentially on the #1 ranked target.'
+                : '全自动模式将对首选靶点一次性串联执行 Stage 1→5 完整干实验评估。'
+            )}
+          </div>
         </div>
 
         {errorMsg && (
@@ -608,6 +1128,36 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* Session Persistence Status & Quick Reset Bar */}
+      {(targets.length > 0 || deNovoCandidates.length > 0 || dossier) && (
+        <div
+          data-testid="discovery-session-status-bar"
+          className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div className="flex flex-wrap items-center gap-2 text-slate-600">
+            <ShieldCheck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+            <span className="font-medium text-slate-800">
+              {restoredFromDraftAt
+                ? locale === 'en'
+                  ? `Session auto-restored after reload (${restoredFromDraftAt.slice(11, 19)} UTC)`
+                  : `已自动恢复上次发现会话进度（防刷新丢失 · ${restoredFromDraftAt.slice(11, 19)}）`
+                : locale === 'en'
+                  ? 'Discovery session auto-saved locally (safe across tab switches & page reloads)'
+                  : '发现会话已开启跨刷新自动存档（切页或刷新浏览器均不丢失 Stage 1–5 与进化轨迹）'}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="discovery-reset-session-btn"
+            onClick={handleResetDiscoverySession}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 bg-slate-50 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 text-slate-700 text-[11px] font-semibold transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>{locale === 'en' ? 'Clear & Start New' : '清空会话新建'}</span>
+          </button>
+        </div>
+      )}
 
       {/* 5-Stage Autopilot Pipeline Stepper */}
       <section
@@ -670,21 +1220,144 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
               </span>
             </div>
 
-            {selectedTarget && (
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                data-testid="generate-denovo-btn"
+                data-testid="autopilot-reset-stage1-btn"
+                onClick={handleResetStage1}
                 disabled={isBusy}
-                onClick={() => void handleGenerateDeNovoOnly()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-600 text-xs font-medium cursor-pointer"
               >
-                <Atom className="w-3.5 h-3.5 text-teal-300" />
-                <span>
-                  {copy.generateDeNovoBtn} ({selectedTarget.symbol})
-                </span>
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{locale === 'en' ? 'Reset Stage 1' : '重置本阶段'}</span>
               </button>
-            )}
+              {selectedTarget && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="rescore-only-toggle-btn"
+                    disabled={isBusy}
+                    onClick={() => setRescorePanelOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                      rescorePanelOpen
+                        ? 'bg-indigo-50 border-indigo-400 text-indigo-800'
+                        : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                    }`}
+                  >
+                    <FlaskConical className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>
+                      {locale === 'en'
+                        ? 'Deterministic Rescore Only (No De Novo)'
+                        : '仅用确定性引擎重评分（不生成新分子）'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="generate-denovo-btn"
+                    disabled={isBusy}
+                    onClick={() => void handleGenerateDeNovoOnly()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <Atom className="w-3.5 h-3.5 text-teal-300" />
+                    <span>
+                      {copy.generateDeNovoBtn} ({selectedTarget.symbol} · Seed #{deNovoSeed})
+                    </span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
+
+          {/* v1.31.0 (#15b): Degraded Deterministic Rescore-Only Panel (Docking/ADMET/SafetyScreen/Retrosynthesis without de novo generation) */}
+          {selectedTarget && rescorePanelOpen && (
+            <div
+              data-testid="rescore-only-panel"
+              className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-indigo-950">
+                    {locale === 'en'
+                      ? `Deterministic Rescore-Only Mode for ${selectedTarget.symbol} (Zero AI Template Generation)`
+                      : `降级确定性重评分模式（靶点 ${selectedTarget.symbol} · 不生成新分子）`}
+                  </div>
+                  <p className="text-[11px] text-indigo-800 mt-0.5">
+                    {locale === 'en'
+                      ? 'Paste your own validated/existing SMILES (one per line, optional "Name, SMILES") to run deterministic docking, ADMET, SafetyScreen-8, and retrosynthesis directly.'
+                      : '直接输入已有/文献分子 SMILES（每行一条，支持「名称, SMILES」），跳过生成模型直接运行对接、ADMET、SafetyScreen-8 与逆合成评估。'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="rescore-only-run-btn"
+                  onClick={handleRunDeterministicRescoreOnly}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>{locale === 'en' ? 'Run Deterministic Scoring' : '立即重评分（Stage 3→5）'}</span>
+                </button>
+              </div>
+              <textarea
+                data-testid="rescore-only-smiles-input"
+                rows={3}
+                value={rescoreSmilesText}
+                onChange={(e) => setRescoreSmilesText(e.target.value)}
+                className="w-full rounded-lg border border-indigo-300 bg-white px-3 py-2 font-mono text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              />
+            </div>
+          )}
+
+          {/* v1.32.0: Live External Bio-Anchoring (ChEMBL + ClinicalTrials + PubMed) & SSE Constraint Panel */}
+          {selectedTarget && (
+            <div className="space-y-3" data-testid="v132-stage12-upgrade-block">
+              <BioAnchorEvidenceCard
+                targetSymbol={selectedTarget.symbol}
+                locale={locale}
+                onBundleLoaded={setBioAnchorBundle}
+                onLockScaffold={(smiles, label) => {
+                  setHardConstraints((prev) => ({ ...prev, scaffoldLockSmiles: smiles }));
+                  setScaffoldLockToast(
+                    locale === 'en'
+                      ? `Scaffold locked from ${label}`
+                      : `已将参照配体 ${label} 设为 Stage 2 锁定母核`
+                  );
+                }}
+              />
+              {scaffoldLockToast && (
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-800">
+                  {scaffoldLockToast}
+                </div>
+              )}
+              <DeNovoConstraintStreamPanel
+                selectedTarget={selectedTarget}
+                modality={modality}
+                locale={locale}
+                constraints={hardConstraints}
+                onChangeConstraints={setHardConstraints}
+                seed={deNovoSeed}
+                deterministicMode={deterministicDeNovoMode}
+                onChangeSeed={(nextSeed) => {
+                  setDeNovoSeed(nextSeed);
+                  setLastSeedReplayHit(false);
+                }}
+                onToggleDeterministicMode={setDeterministicDeNovoMode}
+                lastSeedFingerprint={lastSeedFingerprint}
+                lastSeedReplayHit={lastSeedReplayHit}
+                anchorLigandSmiles={(bioAnchorBundle?.ligands ?? []).map((l) => l.smiles)}
+                onStreamCompleted={(result: StreamedDeNovoResult) => {
+                  setDeNovoCandidates(result.candidates);
+                  setSourceBadgeMode(result.sourceMode);
+                  setDeNovoSourceMode(result.isFallbackTemplate ? 'template-fallback' : 'gemini-live');
+                  setAiNotice(result.aiNotice);
+                  setLastSeedFingerprint(result.seedFingerprint ?? null);
+                  setLastSeedReplayHit(Boolean(result.reproducedFromSeedCache));
+                  setDossier(null);
+                  setEvolution(null);
+                  setStages(['done', 'done', 'idle', 'idle', 'idle']);
+                }}
+              />
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {targets.map((tCand) => {
@@ -770,6 +1443,28 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
                   <div className="text-[11px] text-slate-500 bg-white border border-slate-200/80 rounded-md px-2.5 py-1.5">
                     {tCand.bindingPocketNote}
                   </div>
+                  {(() => {
+                    const advice = assessTargetDruggabilityAdvice(tCand);
+                    if (!advice.needsDegradation) return null;
+                    return (
+                      <div
+                        data-testid={`target-degradation-advice-${tCand.symbol}`}
+                        className="rounded-lg bg-amber-50 border border-amber-300 p-2.5 space-y-1 text-[11px] text-amber-950"
+                      >
+                        <div className="font-bold text-amber-900 flex items-center gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span>
+                            {locale === 'en'
+                              ? `Modality Pivot Advice: ${advice.targetClassLabelEn}`
+                              : `弱成药性靶点降级建议：${advice.targetClassLabelZh}`}
+                          </span>
+                        </div>
+                        <p className="text-amber-900 leading-relaxed">
+                          {locale === 'en' ? advice.recommendedModalityEn : advice.recommendedModalityZh}
+                        </p>
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -792,26 +1487,202 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
               </span>
             </div>
 
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="autopilot-reset-stage2-btn"
+                onClick={handleResetStage2}
+                disabled={isBusy}
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-600 text-xs font-medium cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{locale === 'en' ? 'Reset Stage 2' : '重置本阶段'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="run-drylab-btn"
+                onClick={handleRunDryLabOnly}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <FlaskConical className="w-3.5 h-3.5" />
+                <span>{copy.runDryLabBtn}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* v1.31.0 (#15a): Unmissable Banner When Fallback Templates Are Active */}
+          {(deNovoSourceMode === 'template-fallback' ||
+            deNovoCandidates.some((c) => c.isFallbackTemplate)) && (
+            <div
+              data-testid="stage2-fallback-alert-banner"
+              className="rounded-xl bg-rose-50 border-2 border-rose-400 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5 text-xs text-rose-950">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-bold text-rose-900">
+                    {locale === 'en'
+                      ? '⚠ Fallback Template Mode Active (Not Live Target-Specific De Novo)'
+                      : '⚠ 模板回退模式已触发（非实时靶点特异 AI de novo 生成）'}
+                  </div>
+                  <p className="text-[11px] text-rose-800 leading-relaxed">
+                    {locale === 'en'
+                      ? `Live generative design was unavailable; displaying target-differentiated MedChem reference templates for ${selectedTarget?.symbol ?? 'target'}. Auto-archiving as de novo output is blocked automatically. You may also switch to Deterministic Rescore-Only mode.`
+                      : `因生成模型超时或不可用，当前展示的是针对 ${selectedTarget?.symbol ?? '当前靶点'} 分流的药化参考模板分子（非实时全新生成），请勿直接作为立项/合成依据；系统将自动阻断自动归档以免污染历史库。`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRescorePanelOpen(true)}
+                className="shrink-0 px-3 py-1.5 rounded-lg bg-white hover:bg-rose-100 border border-rose-300 text-rose-900 text-[11px] font-semibold cursor-pointer"
+              >
+                {locale === 'en' ? 'Switch to Rescore-Only' : '切换确定性重评分'}
+              </button>
+            </div>
+          )}
+
+          {/* v1.31.0 (#8): FTO Non-Novelty Disclaimer + Prominent Top-Level Markush Brief CTA */}
+          <div
+            data-testid="stage2-fto-disclaimer"
+            className="text-[11px] text-amber-950 bg-amber-50 border border-amber-300 rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap"
+          >
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="px-1.5 py-0.5 rounded bg-amber-200/80 text-amber-950 font-bold text-[10px]">
+                {locale === 'en' ? 'Non-Patent Conclusion' : '非专利结论'}
+              </span>
+              <span>
+                <strong>{locale === 'en' ? 'FTO Notice: ' : 'FTO 边界提示：'}</strong>
+                {locale === 'en'
+                  ? 'Novelty % reflects 2D Tanimoto similarity only — not legal patent novelty clearance.'
+                  : '新颖性百分比仅代表 2D Tanimoto 结构相似度初筛，不构成法律意义上的专利新颖性结论；放大或立项前请导出 Markush 检索需求书。'}
+              </span>
+            </div>
+            {selectedTarget && deNovoCandidates[0] && (
+              <button
+                type="button"
+                data-testid="stage2-markush-brief-btn"
+                onClick={() =>
+                  downloadMarkushBriefFor(
+                    targetCandidateToProteinTarget(selectedTarget),
+                    deNovoCandidates[0].name,
+                    deNovoCandidates[0].smiles,
+                    deNovoCandidates[0].novelty.maxTanimoto,
+                    deNovoCandidates[0].novelty.nearestApprovedDrug,
+                    'Stage2_Lead'
+                  )
+                }
+                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-semibold cursor-pointer shadow-xs"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>
+                  {locale === 'en'
+                    ? 'Export Markush Search Brief (.md)'
+                    : '一键生成 Markush 检索需求书 (.md)'}
+                </span>
+              </button>
+            )}
             <button
               type="button"
-              data-testid="run-drylab-btn"
-              onClick={handleRunDryLabOnly}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold transition-colors cursor-pointer"
+              data-testid="discovery-export-sdf-btn"
+              onClick={() => {
+                const sdfBlocks = deNovoCandidates
+                  .map((cand) => exportSingleMoleculeSdf(cand.smiles, cand.name))
+                  .filter((b): b is string => Boolean(b));
+                if (sdfBlocks.length === 0) return;
+                const blob = new Blob([sdfBlocks.join('\n')], {
+                  type: 'chemical/x-mdl-sdfile;charset=utf-8',
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${new Date().toISOString().slice(0, 10)}_${selectedTarget?.symbol ?? 'TARGET'}_DeNovo.sdf`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-xs font-semibold text-indigo-900 cursor-pointer"
             >
-              <FlaskConical className="w-3.5 h-3.5" />
-              <span>{copy.runDryLabBtn}</span>
+              <FileCheck2 className="w-3.5 h-3.5" />
+              <span>{locale === 'en' ? 'Export De Novo .sdf' : '导出候选 .sdf 库'}</span>
             </button>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {deNovoCandidates.map((cand, idx) => {
               const parsedMol = analyzeMolecule(cand.smiles, { name: cand.name });
+              const chiralSa = analyzeChiralityAndSaBreakdown(cand.smiles, cand.saScore);
+              const synthRoute = parsedMol.success
+                ? computeSynthesisFeasibility(cand.smiles, parsedMol.descriptors)
+                : null;
+              const isCardFallback =
+                cand.isFallbackTemplate || deNovoSourceMode === 'template-fallback';
+              const constraintCheck = evaluateMedChemConstraints(cand.smiles, hardConstraints);
               return (
                 <div
                   key={cand.canonicalSmiles}
                   data-testid={`denovo-card-${idx}`}
-                  className="border border-slate-200 rounded-xl p-4 bg-slate-50/40 space-y-3"
+                  className={`border rounded-xl p-4 space-y-3 ${
+                    isCardFallback
+                      ? 'border-rose-300 bg-rose-50/25'
+                      : 'border-slate-200 bg-slate-50/40'
+                  }`}
                 >
+                  {/* v1.31.0 (#15a): Mandatory Per-Card Fallback Warning Tag */}
+                  {isCardFallback && (
+                    <div
+                      data-testid="fallback-template-warning-badge"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-600 text-white text-[11px] font-bold shadow-xs"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {locale === 'en'
+                          ? '⚠ Template Fallback (Non-Target-Specific De Novo)'
+                          : '⚠ 模板回退生成（非靶点特异 de novo）'}
+                      </span>
+                    </div>
+                  )}
+
+                  {cand.generationSource === 'deterministic-rescore' && (
+                    <div
+                      data-testid="deterministic-rescore-badge"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-600 text-white text-[11px] font-bold"
+                    >
+                      <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {locale === 'en'
+                          ? 'Deterministic Rescore (User SMILES)'
+                          : '确定性重评分模式（已有分子直评）'}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* v1.32.0: MedChem Hard Constraint Compliance Pill */}
+                  <div className="flex flex-wrap items-center gap-1.5" data-testid="constraint-compliance-row">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                        constraintCheck.passed
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-amber-50 border-amber-300 text-amber-900'
+                      }`}
+                    >
+                      {constraintCheck.passed
+                        ? locale === 'en'
+                          ? `✓ ${constraintCheck.passCount}/${constraintCheck.totalChecks} Hard Constraints Passed`
+                          : `✓ ${constraintCheck.passCount}/${constraintCheck.totalChecks} 硬约束全部通过`
+                        : locale === 'en'
+                          ? `⚠ ${constraintCheck.passCount}/${constraintCheck.totalChecks} Constraints (${constraintCheck.violations.length} alert)`
+                          : `⚠ ${constraintCheck.passCount}/${constraintCheck.totalChecks} 项合规（${constraintCheck.violations.length} 项待修补）`}
+                    </span>
+                    {constraintCheck.violations.slice(0, 2).map((v) => (
+                      <span
+                        key={v.code}
+                        className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-[10px] text-rose-700"
+                      >
+                        {locale === 'en' ? v.labelEn : v.labelZh}
+                      </span>
+                    ))}
+                  </div>
+
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
@@ -825,14 +1696,22 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
                       </div>
                     </div>
 
-                    <span
-                      className={`shrink-0 px-2 py-0.5 rounded border text-[11px] font-semibold ${ftoClass(
-                        cand.novelty.ftoStatus
-                      )}`}
-                    >
-                      {copy.noveltyLabel} {cand.novelty.noveltyScorePct}% ·{' '}
-                      {ftoLabel(cand.novelty.ftoStatus)}
-                    </span>
+                    <div className="shrink-0 flex flex-col items-end gap-1">
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${ftoClass(
+                          cand.novelty.ftoStatus
+                        )}`}
+                      >
+                        {copy.noveltyLabel} {cand.novelty.noveltyScorePct}% ·{' '}
+                        {ftoLabel(cand.novelty.ftoStatus)}
+                      </span>
+                      <span
+                        data-testid="fto-non-patent-pill"
+                        className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[9px] font-bold"
+                      >
+                        {locale === 'en' ? 'Non-Patent Conclusion' : '非专利结论 · 仅相似度'}
+                      </span>
+                    </div>
                   </div>
 
                   {/* 2D Chemical Structure Preview + Key Physicochemical Specs */}
@@ -869,16 +1748,133 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
                           </div>
                         </div>
                       </div>
-                      <div className="text-[11px] text-slate-600">
-                        <span className="font-semibold text-slate-700">{copy.nearestDrugLabel}:</span>{' '}
-                        <span className="font-mono">
-                          {cand.novelty.nearestApprovedDrug} (Tanimoto {cand.novelty.maxTanimoto})
+                      <div className="text-[11px] text-slate-600 flex items-center justify-between gap-2 flex-wrap">
+                        <span>
+                          <span className="font-semibold text-slate-700">{copy.nearestDrugLabel}:</span>{' '}
+                          <span className="font-mono">
+                            {cand.novelty.nearestApprovedDrug} (Tanimoto {cand.novelty.maxTanimoto})
+                          </span>
                         </span>
+                        {selectedTarget && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadMarkushBriefFor(
+                                targetCandidateToProteinTarget(selectedTarget),
+                                cand.name,
+                                cand.smiles,
+                                cand.novelty.maxTanimoto,
+                                cand.novelty.nearestApprovedDrug,
+                                `Cand_${idx + 1}`
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[10px] font-semibold text-indigo-800 cursor-pointer"
+                          >
+                            <FileText className="w-3 h-3" />
+                            <span>{locale === 'en' ? 'Markush Brief' : 'Markush 需求书'}</span>
+                          </button>
+                        )}
                       </div>
                       <p className="text-[11px] text-slate-700 leading-relaxed">
                         {cand.designRationale}
                       </p>
                     </div>
+                  </div>
+
+                  {/* v1.29.0 + v1.31.0 (#10): Chirality Configuration + SA Breakdown + Retrosynthesis Steps & Building-Block Availability */}
+                  <div
+                    data-testid={`denovo-chirality-sa-${idx}`}
+                    className="rounded-lg bg-white border border-slate-200 px-3 py-2.5 space-y-2 text-[11px]"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-800">
+                        {locale === 'en' ? 'Stereochemistry: ' : '手性构型：'}
+                        <span className="font-normal text-slate-700">
+                          {locale === 'en'
+                            ? chiralSa.stereochemistryLabelEn
+                            : chiralSa.stereochemistryLabelZh}
+                        </span>
+                      </span>
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                        {chiralSa.keyDisconnection}
+                      </span>
+                    </div>
+                    <div className="font-mono text-[10px] text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      <span>SA {chiralSa.saTotal} =</span>
+                      <span>Base {chiralSa.baseFragmentPenalty}</span>
+                      <span>+ Stereo {chiralSa.stereoPenalty}</span>
+                      <span>+ Ring {chiralSa.ringComplexityPenalty}</span>
+                      <span>+ Size {chiralSa.sizeHeteroPenalty}</span>
+                    </div>
+
+                    {synthRoute && (
+                      <div
+                        data-testid={`denovo-retrosynthesis-${idx}`}
+                        className="pt-1.5 border-t border-slate-100 space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                          <span className="font-semibold text-slate-700">
+                            {locale === 'en'
+                              ? `Retrosynthesis (${synthRoute.stepCount} steps · ~${synthRoute.overallYieldPct}% yield · ~$${synthRoute.estimatedCostPerGramUsd}/g · ~${Math.max(2, synthRoute.stepCount)}w)`
+                              : `逆合成路线（${synthRoute.stepCount} 步 · 总收率 ~${synthRoute.overallYieldPct}% · 预估 $${synthRoute.estimatedCostPerGramUsd}/g · 约 ${Math.max(2, synthRoute.stepCount)} 周）`}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {synthRoute.buildingBlocks.map((bb, bIdx) => (
+                              <a
+                                key={`${bb.name}-${bIdx}`}
+                                href={buildPubChemSearchUrl(bb.name)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={locale === 'en' ? 'Search building block on PubChem' : '在 PubChem 检索该起始砌块'}
+                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[9.5px] font-medium hover:underline ${
+                                  bb.availability === 'In-Stock'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                                }`}
+                              >
+                                {bb.name} ·{' '}
+                                {bb.availability === 'In-Stock'
+                                  ? locale === 'en'
+                                    ? 'Stock'
+                                    : '现货'
+                                  : locale === 'en'
+                                    ? 'MTO/Custom'
+                                    : '定制'}
+                              </a>
+                            ))}
+                            <button
+                              type="button"
+                              data-testid={`denovo-export-cro-rfq-${idx}`}
+                              onClick={() => {
+                                const plan = buildRetrosynthesisPlan(cand.smiles, cand.name);
+                                const rfq = buildCroRfqBriefMarkdown({
+                                  plan,
+                                  route: plan.routes[0],
+                                  targetSymbol: selectedTarget?.symbol ?? 'TARGET',
+                                  appVersion: APP_VERSION,
+                                });
+                                const blob = new Blob([rfq.content], { type: 'text/markdown;charset=utf-8' });
+                                const url = URL.createObjectURL(blob);
+                                const a = document.createElement('a');
+                                a.href = url;
+                                a.download = rfq.filename;
+                                a.click();
+                                URL.revokeObjectURL(url);
+                              }}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[9.5px] font-semibold text-indigo-800 cursor-pointer"
+                            >
+                              {locale === 'en' ? 'CRO RFQ (.md)' : '导出 CRO 报价单'}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="text-[10px] text-slate-600 font-mono leading-snug">
+                          {synthRoute.steps
+                            .slice(0, 3)
+                            .map((st) => `S${st.stepNumber}: ${st.reactionType} (${st.estimatedYieldPct}%)`)
+                            .join(' → ')}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -888,7 +1884,7 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
       )}
 
       {/* Stage 3-5 Results: Executive Dry-Lab Go/No-Go Dossier + SafetyScreen-8 + Synthesis */}
-      {dossier && inspectedSummary && (
+      {dossier && displayedLead && inspectedSummary && (
         <div data-testid="drylab-dossier-section" className="space-y-5">
           {/* v1.20.0: Role / Discipline Focus Workspace Switcher */}
           <RoleFocusBar
@@ -914,10 +1910,17 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
                   : 'bg-rose-50/70 border-rose-300'
             }`}
           >
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex flex-col gap-3">
               <div className="space-y-1">
-                <div className="text-[11px] font-mono uppercase tracking-wider text-slate-600">
-                  {copy.dossierTitle} · Target {dossier.target.symbol} ({dossier.target.uniprotId})
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono uppercase tracking-wider text-slate-600">
+                  <span>
+                    {copy.dossierTitle} · Target {dossier.target.symbol} ({dossier.target.uniprotId})
+                  </span>
+                  {dossier.hasFallbackTemplates && (
+                    <span className="px-2 py-0.5 rounded bg-rose-600 text-white font-sans font-bold text-[10px]">
+                      {locale === 'en' ? '⚠ Template Fallback Run' : '⚠ 模板回退结果（非实时 de novo）'}
+                    </span>
+                  )}
                 </div>
                 <h2 className="text-lg font-bold text-slate-900">
                   {dossier.verdict === 'GO'
@@ -926,13 +1929,63 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
                       ? copy.verdictConditional
                       : copy.verdictNoGo}
                 </h2>
-                <p className="text-xs text-slate-700">
-                  #1 Lead: <span className="font-bold">{dossier.lead.evaluation.name}</span> ·{' '}
-                  <span className="font-mono">{dossier.lead.evaluation.smiles}</span>
+                <p className="text-xs text-slate-700 break-all">
+                  #1 Lead ({rankingMode === 'safety_first' ? (locale === 'en' ? 'Safety-First' : '安全性优先') : 'MPO'}):{' '}
+                  <span className="font-bold">{displayedLead.evaluation.name}</span> ·{' '}
+                  <span className="font-mono">{displayedLead.evaluation.smiles}</span>
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="stage5-markush-brief-btn"
+                  onClick={() =>
+                    downloadMarkushBriefFor(
+                      dossier.target,
+                      displayedLead.evaluation.name,
+                      displayedLead.evaluation.smiles,
+                      displayedLead.novelty.maxTanimoto,
+                      displayedLead.novelty.nearestApprovedDrug,
+                      'Stage5_Lead'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>{locale === 'en' ? 'Markush Search Brief' : 'Markush 专利需求书'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="quick-consistency-audit-btn"
+                  onClick={() => {
+                    const report = runCrossTargetConsistencyAudit(
+                      {
+                        researchId: `DISC-${dossier.target.symbol}`,
+                        createdAt: dossier.completedAtIso,
+                        target: dossier.target,
+                        tasks: {
+                          molecularProperties: true,
+                          esolSolubility: true,
+                          tox21Screening: true,
+                          admetPrediction: true,
+                          literatureReview: true,
+                          candidatePrioritization: true,
+                        },
+                        evaluations: displayedCandidates.map((c) => c.evaluation),
+                        retrievedDocuments: [],
+                        agentLogs: [],
+                        aiReport: null,
+                      },
+                      targets.map(targetCandidateToProteinTarget)
+                    );
+                    setConsistencyAuditResult((prev) => (prev ? null : report));
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-white hover:bg-slate-50 text-indigo-800 border border-indigo-300 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>{locale === 'en' ? 'Cross-Target Consistency Audit' : '跨靶点机制一致性校验'}</span>
+                </button>
                 <button
                   type="button"
                   data-testid="discovery-printable-dossier-btn"
@@ -1004,8 +2057,125 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
                   <Archive className="w-3.5 h-3.5 text-teal-700" />
                   <span>{copy.saveHistoryBtn}</span>
                 </button>
+                <button
+                  type="button"
+                  data-testid="autopilot-reset-stage3-btn"
+                  onClick={handleResetStage3}
+                  className="inline-flex items-center gap-1 px-3 py-2.5 rounded-lg bg-white hover:bg-slate-50 text-slate-600 border border-slate-300 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{locale === 'en' ? 'Reset Stage 3–5' : '重置结题阶段'}</span>
+                </button>
               </div>
             </div>
+
+            {/* v1.31.0 (#16c): High-ALERT Lead Crimson Warning Banner */}
+            {(() => {
+              const leadRating =
+                displayedLead.safetyStarRating ?? computeSafetyStarRating(displayedLead.offTarget);
+              if (!leadRating.highAlertWarning) return null;
+              return (
+                <div
+                  data-testid="lead-high-alert-warning"
+                  className="rounded-xl bg-rose-600 text-white px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs"
+                >
+                  <div className="flex items-start gap-2.5 text-xs">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-200" />
+                    <div>
+                      <div className="font-bold">
+                        {locale === 'en'
+                          ? `HIGH OFF-TARGET ALERT ON #1 LEAD: ${leadRating.alertCount}/8 SafetyScreen-8 alerts (${leadRating.highRiskCount} HIGH)`
+                          : `高脱靶风险红标警示：当前 #1 候选存在 ${leadRating.alertCount}/8 项 SafetyScreen-8 脱靶告警（其中 ${leadRating.highRiskCount} 项高危）`}
+                      </div>
+                      <p className="text-[11px] text-rose-100 mt-0.5">
+                        {locale === 'en'
+                          ? 'Default MPO score can mask off-target liabilities. Switch to Safety-First Ranking to elevate cleaner clinical backup candidates.'
+                          : '默认 MPO 综合分可能低估多靶点脱靶毒性；建议立即切换「安全性优先排序」审视更洁净的临床首选候选。'}
+                      </p>
+                    </div>
+                  </div>
+                  {rankingMode !== 'safety_first' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRankingMode('safety_first');
+                        const nextList = rankDryLabSummaries(dossier.rankedCandidates, 'safety_first');
+                        if (nextList[0]) setInspectedMoleculeId(nextList[0].evaluation.moleculeId);
+                      }}
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-white text-rose-800 hover:bg-rose-50 text-xs font-bold cursor-pointer"
+                    >
+                      {locale === 'en' ? 'Switch to Safety-First' : '一键切换安全性优先排序'}
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* v1.31.0 (#15c): Blocked Auto-Archive Warning When Fallback Templates Were Used */}
+            {autoArchiveBlockedNotice && (
+              <div
+                data-testid="auto-archive-blocked-notice"
+                className="text-xs font-semibold text-amber-950 bg-amber-50 border border-amber-400 rounded-lg px-3.5 py-2.5 flex items-center gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>{autoArchiveBlockedNotice}</span>
+              </div>
+            )}
+
+            {autoArchivedNotice && (
+              <div
+                data-testid="autopilot-auto-archived-badge"
+                className="text-xs font-semibold text-emerald-800 bg-white/95 border border-emerald-200 rounded-lg px-3 py-2 flex items-center gap-2"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>{autoArchivedNotice}</span>
+              </div>
+            )}
+
+            {/* v1.31.0 (#11): Inline 1-Click Cross-Target Consistency Audit Card */}
+            {consistencyAuditResult && (
+              <div
+                data-testid="inline-consistency-audit-result"
+                className="rounded-xl bg-white border border-indigo-200 p-4 space-y-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-indigo-600" />
+                    <span>
+                      {locale === 'en'
+                        ? `Cross-Target Consistency Audit (${consistencyAuditResult.overallStatus})`
+                        : `跨靶点机制终点一致性校验（${consistencyAuditResult.overallStatus}）`}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-slate-600">
+                    {locale === 'en'
+                      ? consistencyAuditResult.summaryEn
+                      : consistencyAuditResult.summaryZh}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  {consistencyAuditResult.findings.map((f, fIdx) => (
+                    <div
+                      key={fIdx}
+                      className={`rounded-lg border p-2.5 text-[11px] ${
+                        f.severity === 'CONFLICT'
+                          ? 'bg-rose-50 border-rose-200 text-rose-900'
+                          : f.severity === 'WARNING'
+                            ? 'bg-amber-50 border-amber-200 text-amber-900'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      }`}
+                    >
+                      <div className="font-bold">
+                        [{f.severity}] {locale === 'en' ? f.dimensionEn : f.dimensionZh}
+                      </div>
+                      <p className="mt-0.5 leading-snug">
+                        {locale === 'en' ? f.detailEn : f.detailZh}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {(loadedToast || savedToast) && (
               <div className="text-xs font-semibold text-emerald-800 bg-white/90 border border-emerald-200 rounded-lg px-3 py-2">
@@ -1018,40 +2188,64 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
               <div className="bg-white/90 border border-slate-200 rounded-lg p-3">
                 <div className="text-[10px] text-slate-500">MPO Composite</div>
                 <div className="text-lg font-bold font-mono tabular-nums text-slate-900">
-                  {dossier.lead.evaluation.compositeScore.toFixed(1)}
+                  {displayedLead.evaluation.compositeScore.toFixed(1)}
                 </div>
               </div>
               <div className="bg-white/90 border border-slate-200 rounded-lg p-3">
                 <div className="text-[10px] text-slate-500">Docking ΔG / AF3 ipTM</div>
                 <div className="text-base font-bold font-mono tabular-nums text-indigo-700">
-                  {dossier.lead.dockingAffinityKcal.toFixed(1)} · {dossier.lead.af3IpTm.toFixed(2)}
+                  {displayedLead.dockingAffinityKcal.toFixed(1)} · {displayedLead.af3IpTm.toFixed(2)}
                 </div>
               </div>
               <div className="bg-white/90 border border-slate-200 rounded-lg p-3">
                 <div className="text-[10px] text-slate-500">FIH QD Dose / TI</div>
                 <div className="text-base font-bold font-mono tabular-nums text-slate-900">
-                  {dossier.lead.humanDose.predictedDailyDoseQdMg} mg ·{' '}
-                  {dossier.lead.humanDose.therapeuticIndexFold}×
+                  {displayedLead.humanDose.predictedDailyDoseQdMg} mg ·{' '}
+                  {displayedLead.humanDose.therapeuticIndexFold}×
                 </div>
               </div>
               <div className="bg-white/90 border border-slate-200 rounded-lg p-3">
                 <div className="text-[10px] text-slate-500">LogD7.4 / pH 7.4</div>
                 <div className="text-base font-bold font-mono tabular-nums text-teal-700">
-                  {dossier.lead.pka.logD74.toFixed(2)} ({dossier.lead.pka.ionClass})
+                  {displayedLead.pka.logD74.toFixed(2)} ({displayedLead.pka.ionClass})
                 </div>
               </div>
               <div className="bg-white/90 border border-slate-200 rounded-lg p-3">
-                <div className="text-[10px] text-slate-500">TPP Gates / FTO</div>
+                <div className="text-[10px] text-slate-500 flex items-center justify-between gap-1">
+                  <span>TPP / FTO</span>
+                  <span className="px-1 rounded bg-amber-100 text-amber-900 text-[9px] font-bold">
+                    {locale === 'en' ? 'Non-Patent' : '非专利结论'}
+                  </span>
+                </div>
                 <div className="text-base font-bold font-mono tabular-nums text-slate-900">
-                  {dossier.lead.tppPassedGates}/{dossier.lead.tppTotalGates} ·{' '}
-                  {dossier.lead.novelty.noveltyScorePct}%
+                  {displayedLead.tppPassedGates}/{displayedLead.tppTotalGates} ·{' '}
+                  {displayedLead.novelty.noveltyScorePct}%
                 </div>
               </div>
               <div className="bg-white/90 border border-slate-200 rounded-lg p-3">
-                <div className="text-[10px] text-slate-500">SafetyScreen-8 / Steps</div>
-                <div className="text-base font-bold font-mono tabular-nums text-emerald-700">
-                  {dossier.lead.offTarget.cleanTargetsCount}/8 · {dossier.lead.synthesis.stepCount} stp
-                </div>
+                {(() => {
+                  const rating =
+                    displayedLead.safetyStarRating ??
+                    computeSafetyStarRating(displayedLead.offTarget);
+                  return (
+                    <>
+                      <div className="text-[10px] text-slate-500 flex items-center justify-between">
+                        <span>SafetyScreen-8</span>
+                        <span className="text-amber-500 tracking-tighter">
+                          {'★'.repeat(rating.stars)}
+                          {'☆'.repeat(5 - rating.stars)}
+                        </span>
+                      </div>
+                      <div
+                        className={`text-base font-bold font-mono tabular-nums ${
+                          rating.highAlertWarning ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {displayedLead.offTarget.cleanTargetsCount}/8 Clean · {rating.alertCount} ALERT
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
 
@@ -1144,8 +2338,55 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
             </div>
           </section>
 
-          {/* Ranked De Novo Dry-Lab Comparison Table */}
+          {/* Ranked De Novo Dry-Lab Comparison Table with v1.31.0 (#16) Safety-First Sort Toggle */}
           <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
+                <span>
+                  {locale === 'en'
+                    ? 'Candidate Ranking & SafetyScreen-8 Comparison'
+                    : '候选分子综合排序与 SafetyScreen-8 脱靶安全星级对比'}
+                </span>
+                <span className="text-[10px] font-normal text-slate-500">
+                  {locale === 'en'
+                    ? '(Default applies off-target ALERT tie-breaker)'
+                    : '（默认排序已启用脱靶 ALERT 惩罚与同分决胜规则）'}
+                </span>
+              </div>
+              <div
+                data-testid="safety-first-sort-toggle"
+                className="inline-flex items-center rounded-lg bg-white p-0.5 border border-slate-300 text-[11px]"
+              >
+                <button
+                  type="button"
+                  data-testid="sort-mode-balanced-btn"
+                  onClick={() => setRankingMode('balanced_mpo')}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                    rankingMode === 'balanced_mpo'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {locale === 'en' ? 'Balanced MPO' : '综合 MPO（含安全决胜）'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="sort-mode-safety-first-btn"
+                  onClick={() => {
+                    setRankingMode('safety_first');
+                    const reordered = rankDryLabSummaries(dossier.rankedCandidates, 'safety_first');
+                    if (reordered[0]) setInspectedMoleculeId(reordered[0].evaluation.moleculeId);
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                    rankingMode === 'safety_first'
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-slate-600 hover:text-emerald-800'
+                  }`}
+                >
+                  {locale === 'en' ? 'Safety-First (Clinical Priority)' : '安全性优先排序（临床首选）'}
+                </button>
+              </div>
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
@@ -1156,17 +2397,20 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
                     <th className="py-2.5 px-3 text-right">Docking ΔG</th>
                     <th className="py-2.5 px-3 text-right">LogD7.4</th>
                     <th className="py-2.5 px-3 text-right">FIH QD (mg)</th>
-                    <th className="py-2.5 px-3 text-right">FTO Novelty</th>
-                    <th className="py-2.5 px-3 text-center">SafetyScreen-8</th>
+                    <th className="py-2.5 px-3 text-right">FTO (非专利)</th>
+                    <th className="py-2.5 px-3 text-center">SafetyScreen-8 ★</th>
                     <th className="py-2.5 px-3 text-center">TPP</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {dossier.rankedCandidates.map((item, idx) => {
+                  {displayedCandidates.map((item, idx) => {
                     const isActive = item.evaluation.moleculeId === inspectedSummary.evaluation.moleculeId;
+                    const rating =
+                      item.safetyStarRating ?? computeSafetyStarRating(item.offTarget);
                     return (
                       <tr
                         key={item.evaluation.moleculeId}
+                        data-testid={`ranked-candidate-row-${idx}`}
                         onClick={() => setInspectedMoleculeId(item.evaluation.moleculeId)}
                         className={`cursor-pointer transition-colors ${
                           isActive ? 'bg-teal-50/60' : 'hover:bg-slate-50'
@@ -1174,7 +2418,14 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
                       >
                         <td className="py-2.5 px-3 font-mono font-bold text-slate-700">#{idx + 1}</td>
                         <td className="py-2.5 px-3">
-                          <div className="font-semibold text-slate-900">{item.evaluation.name}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900">{item.evaluation.name}</span>
+                            {rating.highAlertWarning && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[9.5px] font-bold">
+                                ⚠ {rating.alertCount}/8 ALERT
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[10px] text-slate-500">{item.scaffoldClass}</div>
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900 tabular-nums">
@@ -1193,7 +2444,17 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
                           {item.novelty.noveltyScorePct}%
                         </td>
                         <td className="py-2.5 px-3 text-center font-mono">
-                          {item.offTarget.cleanTargetsCount}/8 ({item.offTarget.panelVerdict})
+                          <div className="text-amber-500 text-[11px] leading-none">
+                            {'★'.repeat(rating.stars)}
+                            {'☆'.repeat(5 - rating.stars)}
+                          </div>
+                          <div
+                            className={`text-[10px] font-semibold mt-0.5 ${
+                              rating.highAlertWarning ? 'text-rose-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            {item.offTarget.cleanTargetsCount}/8 ({rating.alertCount} ALERT)
+                          </div>
                         </td>
                         <td className="py-2.5 px-3 text-center font-mono font-semibold">
                           {item.tppPassedGates}/{item.tppTotalGates}
@@ -1205,6 +2466,14 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
               </table>
             </div>
           </section>
+
+          {/* v1.31.0 (#6): Ranking Consistency & Inversion Panel directly inside Discovery Autopilot */}
+          <RankingConsistencyPanel
+            evaluations={displayedCandidates.map((c) => c.evaluation)}
+            targetSymbol={dossier.target.symbol}
+            selectedMoleculeId={inspectedSummary.evaluation.moleculeId}
+            onSelectMolecule={(molId) => setInspectedMoleculeId(molId)}
+          />
 
           {/* Deep SafetyScreen-8 + Retrosynthetic Route Card for Inspected Candidate */}
           <OffTargetSynthesisCard
@@ -1226,6 +2495,155 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
             />
           </div>
 
+          {/* v1.29.0 + v1.30.0: Reproducibility Manifest, Confidence Badges & Standardized {Date}_{Target}_{Stage} Export */}
+          <ReproducibilityTrustBar
+            target={dossier.target}
+            evaluations={dossier.rankedCandidates.map((c) => c.evaluation)}
+            stageSlug="Stage5_Autopilot"
+            stageDisplayLabel={`AI Discovery Autopilot (${dossier.verdict})`}
+            titleForExport={`${dossier.target.symbol} — AI 新药发现结题报告 (${dossier.verdict})`}
+            af3IpTm={inspectedSummary.af3IpTm}
+            dockingDeltaG={inspectedSummary.dockingAffinityKcal}
+            wetLabPlan={wetLabDesignPlan}
+            tppRuleProfile={
+              activeTppProfile
+                ? {
+                    id: activeTppProfile.id,
+                    name: locale === 'en' ? activeTppProfile.nameEn : activeTppProfile.nameZh,
+                    version: activeTppProfile.version,
+                  }
+                : undefined
+            }
+            onOpenPdfPrint={() => setDiscDossierOpen(true)}
+          />
+
+          {/* v1.29.0 + v1.30.0: Post-GO Wet-Lab Closure Experiment Design Card + 1-Click ELN Batch Creation */}
+          {wetLabDesignPlan && (
+            <section
+              data-testid="wetlab-closure-design-card"
+              className="bg-white border border-emerald-200 rounded-xl p-5 space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-100 pb-3">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <FlaskConical className="w-4 h-4 text-emerald-700" />
+                    <h3 className="text-sm font-bold text-slate-900">
+                      {locale === 'en'
+                        ? `Wet-Lab Closure Experiment Design Card — ${wetLabDesignPlan.moleculeName}`
+                        : `湿实验闭环验证设计建议卡（结题 ${dossier.verdict} 落地执行）`}
+                    </h3>
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    {locale === 'en'
+                      ? wetLabDesignPlan.synthesisSummaryEn
+                      : wetLabDesignPlan.synthesisSummaryZh}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] shrink-0">
+                  <span className="px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
+                    ~{wetLabDesignPlan.estimatedTimelineWeeks} {locale === 'en' ? 'wks' : '周'}
+                  </span>
+                  <span className="px-2 py-1 rounded bg-slate-100 border border-slate-200 text-slate-800 font-semibold">
+                    {wetLabDesignPlan.estimatedBudgetUsd}
+                  </span>
+                  {onCreateElnBatch && (
+                    <button
+                      type="button"
+                      data-testid="wetlab-create-eln-btn"
+                      onClick={() => {
+                        const batch = createElnBatchFromWetLabPlan(
+                          wetLabDesignPlan,
+                          dossier.lead.evaluation.smiles,
+                          dossier.lead.evaluation.moleculeId,
+                          elnBatches
+                        );
+                        onCreateElnBatch(batch);
+                        setCreatedElnBatchId(batch.batchId);
+                      }}
+                      className="h-7 px-2.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-sans font-semibold text-xs inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <span>
+                        {createdElnBatchId
+                          ? locale === 'en'
+                            ? `ELN Created (${createdElnBatchId})`
+                            : `已立项 ELN (${createdElnBatchId})`
+                          : locale === 'en'
+                            ? 'Create ELN Batch'
+                            : '一键立项至 ELN 台账'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2">
+                  <div className="font-bold text-slate-900">
+                    {locale === 'en' ? '1. First-50mg Synthesis Route' : '① 首合成 50 mg 路线步骤'}
+                  </div>
+                  <ol className="list-decimal pl-4 space-y-1 text-[11px] text-slate-700">
+                    {wetLabDesignPlan.synthesisSteps.map((st, i) => (
+                      <li key={i}>{st}</li>
+                    ))}
+                  </ol>
+                </div>
+
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2">
+                  <div className="font-bold text-slate-900">
+                    {locale === 'en' ? '2. Critical Tier-1 Validation Assays' : '② 关键验证实验与 Go 门控'}
+                  </div>
+                  <ul className="space-y-2 text-[11px]">
+                    {wetLabDesignPlan.criticalAssays.map((assay, i) => (
+                      <li key={i} className="bg-white border border-slate-200/80 rounded p-2 space-y-0.5">
+                        <div className="font-semibold text-slate-900">
+                          {locale === 'en' ? assay.nameEn : assay.nameZh}
+                        </div>
+                        <div className="text-slate-600">
+                          {locale === 'en' ? assay.protocolEn : assay.protocolZh}
+                        </div>
+                        <div className="font-mono text-[10px] text-emerald-700 font-semibold">
+                          Go Gate: {assay.goCriterion}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                  <div className="font-bold text-slate-900">
+                    {locale === 'en' ? '3. Positive & Negative Controls' : '③ 阳性 / 阴性对照设计（阴阳对照）'}
+                  </div>
+                  <div className="bg-emerald-50/70 border border-emerald-200 rounded p-2.5 space-y-1">
+                    <div className="text-[10px] font-bold uppercase text-emerald-800">
+                      {locale === 'en' ? 'Positive Control' : '阳性对照 (Positive Control)'}
+                    </div>
+                    <div className="font-semibold text-slate-900 text-[11px]">
+                      {wetLabDesignPlan.positiveControl.name}
+                    </div>
+                    <div className="text-[11px] text-slate-700">
+                      {locale === 'en'
+                        ? wetLabDesignPlan.positiveControl.roleEn
+                        : wetLabDesignPlan.positiveControl.roleZh}
+                    </div>
+                  </div>
+                  <div className="bg-rose-50/70 border border-rose-200 rounded p-2.5 space-y-1">
+                    <div className="text-[10px] font-bold uppercase text-rose-800">
+                      {locale === 'en' ? 'Negative / Failure Control' : '阴性 / 反面标杆对照 (Negative Control)'}
+                    </div>
+                    <div className="font-semibold text-slate-900 text-[11px]">
+                      {wetLabDesignPlan.negativeControl.name}
+                    </div>
+                    <div className="text-[11px] text-slate-700">
+                      {locale === 'en'
+                        ? wetLabDesignPlan.negativeControl.roleEn
+                        : wetLabDesignPlan.negativeControl.roleZh}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* v1.16.0: Live PubChem FTO Collision Scanner & De-Collision Scaffold Hop */}
           {isDisciplineVisible(roleFocus, 'cmc') && (
             <FtoPatentScannerCard
@@ -1237,6 +2655,41 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
             />
           )}
 
+          {/* v1.29.0: Summary / Full Expert Lazy Disclosure for 18 Secondary CMC/DMPK/Commercial Modules (prevents >165K DOM snapshot bloat) */}
+          <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-700">
+              <strong className="font-semibold text-slate-900">
+                {showDeepExpertModules
+                  ? locale === 'en'
+                    ? 'Full Expert Dossier Expanded (18 Modules)'
+                    : '完整专研档案已展开（18 个深度 CMC / DMPK / 临床与商业化模块）'
+                  : locale === 'en'
+                    ? 'Summary Mode Active — 18 deep translational modules (PBPK, DDI, CMC, ClinicalTrials, Commercial) collapsed to keep page snapshot lightweight.'
+                    : '摘要轻量模式已开启：已按需折叠 18 个深度专研模块（PBPK / DDI / 盐型 CMC / 临床与商业化），显著压缩快照体积并提升流畅度。'}
+              </strong>
+            </div>
+            <button
+              type="button"
+              data-testid="discovery-toggle-deep-modules-btn"
+              onClick={() => setShowDeepExpertModules((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              {showDeepExpertModules ? (
+                <>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                  <span>{locale === 'en' ? 'Collapse to Summary' : '收起至摘要模式'}</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                  <span>{locale === 'en' ? 'Expand 18 Deep Modules' : '展开全部 18 个深度模块'}</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {showDeepExpertModules && (
+            <div className="space-y-5">
           {/* v1.14.0: Live ClinicalTrials.gov v2 Pipeline Intelligence & Pre-IND / Markush Dossier */}
           {isDisciplineVisible(roleFocus, 'clinical') && (
             <div id="sec-disc-preind" className="scroll-mt-20">
@@ -1453,32 +2906,123 @@ export const DiscoveryAutopilotView: React.FC<DiscoveryAutopilotViewProps> = ({
             researchGoal={diseaseQuery}
           />
 
-          {onPromoteToPipeline && (
-            <div className="flex justify-end">
-              <button
-                type="button"
-                data-testid="discovery-promote-pipeline-btn"
-                onClick={() => {
-                  const bcs = evaluateBcsAndFormulation(inspectedSummary.evaluation, dossier.target);
-                  void onPromoteToPipeline({
-                    programName: `${diseaseQuery.slice(0, 48) || dossier.target.diseaseArea} · ${dossier.target.symbol}`,
-                    targetSymbol: dossier.target.symbol,
-                    moleculeName: inspectedSummary.evaluation.name,
-                    smiles: inspectedSummary.evaluation.smiles,
-                    mpoScore: inspectedSummary.evaluation.compositeScore,
-                    fihDoseMg: inspectedSummary.humanDose.predictedDailyDoseQdMg,
-                    logD74: inspectedSummary.pka.logD74,
-                    bcsClass: bcs.bcsClass,
-                    reviewNote: `AI Discovery Dossier (${dossier.verdict}) · SafetyScreen-8 ${inspectedSummary.offTarget.cleanTargetsCount}/8 · FTO ${inspectedSummary.novelty.noveltyScorePct}%`,
-                  });
-                }}
-                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white transition-colors cursor-pointer"
-              >
-                <Rocket className="w-3.5 h-3.5" />
-                <span>推入云端研发管线 (Hit → Lead → Pre-IND)</span>
-              </button>
             </div>
           )}
+
+          {onPromoteToPipeline && (() => {
+            const promotionPreview = resolvePipelinePromotionPayload({
+              dossier,
+              inspectedSummary,
+              diseaseQuery,
+              evolution,
+              adoptedEvolution,
+              forceBaseline: promoteBaselineOverride,
+            });
+            const hasEvolvedOption = Boolean(
+              evolution && (adoptedEvolution?.round || evolution.bestSnapshot.round > 0)
+            );
+            return (
+              <div
+                data-testid="discovery-promote-bar"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3"
+              >
+                <div className="space-y-0.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 font-semibold text-emerald-950">
+                    <span>
+                      {locale === 'en' ? 'Ready to Promote:' : '待推入管线分子：'}
+                    </span>
+                    <span
+                      data-testid="promote-target-molecule-name"
+                      className="font-mono text-emerald-800 bg-white border border-emerald-200 rounded px-2 py-0.5"
+                    >
+                      {promotionPreview.moleculeName}
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-600">
+                      MPO {promotionPreview.mpoScore.toFixed(1)} · FIH {promotionPreview.fihDoseMg}mg · BCS {promotionPreview.bcsClass}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-emerald-900/80">
+                    {promotionPreview.isEvolved
+                      ? locale === 'en'
+                        ? 'Evolution lineage & R0→Rk deltas will be automatically recorded into the pipeline review note; Discovery Stage 1–5 stays preserved.'
+                        : '已自动锁定进化分子并附带 R0→Rk 进化增益至评审备注；推入管线后本页 Stage 1–5 进度与结果保持不重置。'
+                      : locale === 'en'
+                        ? 'Promoting current lead molecule into Cloud R&D Pipeline; Discovery Stage 1–5 stays preserved.'
+                        : '将当前头号分子推入云端研发管线；推入后本页 Stage 1–5 进度与评估结果保持不重置。'}
+                  </p>
+                  {lastPromotedNotice && (
+                    <div
+                      data-testid="promote-success-toast"
+                      className="text-[11px] font-semibold text-emerald-700"
+                    >
+                      ✓ {lastPromotedNotice}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {hasEvolvedOption && (
+                    <button
+                      type="button"
+                      data-testid="toggle-promote-source-btn"
+                      onClick={() => setPromoteBaselineOverride((v) => !v)}
+                      className="h-9 px-3 rounded-lg text-xs font-medium border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-900 transition-colors cursor-pointer"
+                    >
+                      {promoteBaselineOverride
+                        ? locale === 'en'
+                          ? 'Switch to Evolved Best'
+                          : '改推进化最优分子'
+                        : locale === 'en'
+                          ? 'Use R0 Baseline Instead'
+                          : '改推 R0 基线'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="discovery-promote-pipeline-btn"
+                    onClick={() => {
+                      const payload = resolvePipelinePromotionPayload({
+                        dossier,
+                        inspectedSummary,
+                        diseaseQuery,
+                        evolution,
+                        adoptedEvolution,
+                        forceBaseline: promoteBaselineOverride,
+                      });
+                      setLastPromotedNotice(
+                        locale === 'en'
+                          ? `Promoted ${payload.moleculeName} to pipeline.`
+                          : `已成功推入管线：${payload.moleculeName}`
+                      );
+                      void onPromoteToPipeline({
+                        programName: payload.programName,
+                        targetSymbol: payload.targetSymbol,
+                        moleculeName: payload.moleculeName,
+                        smiles: payload.smiles,
+                        mpoScore: payload.mpoScore,
+                        fihDoseMg: payload.fihDoseMg,
+                        logD74: payload.logD74,
+                        bcsClass: payload.bcsClass,
+                        reviewNote: payload.reviewNote,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white transition-colors cursor-pointer"
+                  >
+                    <Rocket className="w-3.5 h-3.5" />
+                    <span>
+                      {promotionPreview.isEvolved
+                        ? locale === 'en'
+                          ? `Promote Evolved R${promotionPreview.promotedRound} to Pipeline`
+                          : `推入进化 R${promotionPreview.promotedRound} 至云端管线`
+                        : locale === 'en'
+                          ? 'Promote to Cloud R&D Pipeline'
+                          : '推入云端研发管线 (Hit → Lead → Pre-IND)'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Executive 3-Column Strengths / Risks / Wet-Lab Plan */}
           <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">

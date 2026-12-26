@@ -165,5 +165,25 @@ test('ResearchRun metadata and Go/Hold/Kill decision gate fields enforce bluepri
   );
 });
 
+test('v1.27.0 moleculeAnnotations and comments enforce Eight Pillars, parent existence, and bounded lengths', () => {
+  assert.ok(blueprint.entities.MoleculeAnnotation);
+  assert.ok(blueprint.entities.MoleculeComment);
+  assert.ok(blueprint.firestore['/moleculeAnnotations/{annotationId}']);
+  assert.ok(blueprint.firestore['/moleculeAnnotations/{annotationId}/comments/{commentId}']);
+  assert.equal(blueprint.entities.MoleculeAnnotation.properties.note.maxLength, 600);
+  assert.equal(blueprint.entities.MoleculeComment.properties.body.maxLength, 1000);
+  assert.match(rules, /function isValidMoleculeAnnotation\(data\)/);
+  assert.match(rules, /function isValidMoleculeComment\(data\)/);
+  assert.match(rules, /function isParentAnnotationActiveOwner\(annotationId\)/);
+  assert.match(rules, /match\s+\/moleculeAnnotations\/\{annotationId\}/);
+  assert.match(rules, /match\s+\/comments\/\{commentId\}/);
+  assert.match(rules, /data\.tag in \['LEAD', 'BACKUP', 'SYNTHESIZE', 'REVIEWING', 'REJECTED'\]/);
+  assert.match(rules, /data\.dmtaStage in \['DESIGN', 'MAKE', 'TEST', 'ANALYZE'\]/);
+  assert.match(rules, /data\.roleTag in \['MedChem', 'DMPK', 'Tox', 'Biology', 'Admin'\]/);
+  assert.match(rules, /isValidString\(data\.note,\s*0,\s*600\)/);
+  assert.match(rules, /isValidString\(data\.body,\s*1,\s*1000\)/);
+  assert.match(rules, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\['tag', 'dmtaStage', 'note', 'updatedAt'\]\)/);
+});
+
 
 

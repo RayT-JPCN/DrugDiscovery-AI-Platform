@@ -1,15 +1,25 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TopBar } from './components/TopBar';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ResearchWorkspace } from './components/ResearchWorkspace';
 import { MolecularExplorer } from './components/MolecularExplorer';
 import { PredictionDashboard } from './components/PredictionDashboard';
 import { ResearchReportView } from './components/ResearchReportView';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 import { APP_VERSION } from './data/versionNotes';
 import { V112_COPY } from './i18n/v112Translations';
 import { PinCompareDrawer } from './components/PinCompareDrawer';
 import { ExecutiveBriefingDeckModal } from './components/ExecutiveBriefingDeckModal';
+import { BoardroomSlideDeckModal } from './components/BoardroomSlideDeckModal';
+import { MedChemCopilotDrawer } from './components/MedChemCopilotDrawer';
+import { GuidedDiscoveryTourModal } from './components/GuidedDiscoveryTourModal';
 import { SharedSnapshotReadOnlyView } from './components/SharedSnapshotReadOnlyView';
+import type { CopilotAction } from './scientific/medchemCopilotEngine';
+import {
+  loadSavedCustomTargets,
+  saveCustomTargets,
+} from './scientific/customTargetEngine';
 import {
   addPinnedMolecule,
   loadPinnedMolecules,
@@ -17,24 +27,42 @@ import {
   type PinnedMoleculeItem,
 } from './scientific/v116Engine';
 import type { ResearchSessionSnapshot } from './scientific/v122Engine';
+import {
+  loadActiveTppProfileId,
+  loadCustomTppProfiles,
+  loadElnBatches,
+  resolveActiveTppProfile,
+  saveActiveTppProfileId,
+  saveCustomTppProfiles,
+  saveElnBatches,
+  type ElnBatchRecord,
+  type TppRuleProfile,
+} from './scientific/v130PortfolioElnEngine';
+import { ROLE_FOCUS_STORAGE_KEY } from './scientific/v120Engine';
+import {
+  loadGlobalRoleFocus,
+  mapGlobalRoleToDashboardPreset,
+  saveGlobalRoleFocus,
+  type GlobalRoleFocus,
+} from './scientific/v133Engine';
 
-// Route-level code splitting for Three.js 3D Docking & secondary operational consoles
-const MolecularDocking3DView = lazy(() =>
+// Route-level code splitting with automatic retry against transient JS chunk failures
+const MolecularDocking3DView = lazyWithRetry(() =>
   import('./components/MolecularDocking3DView').then((m) => ({ default: m.MolecularDocking3DView }))
 );
-const ResearchHistoryView = lazy(() =>
+const ResearchHistoryView = lazyWithRetry(() =>
   import('./components/ResearchHistoryView').then((m) => ({ default: m.ResearchHistoryView }))
 );
-const PlatformRoadmapView = lazy(() =>
+const PlatformRoadmapView = lazyWithRetry(() =>
   import('./components/PlatformRoadmapView').then((m) => ({ default: m.PlatformRoadmapView }))
 );
-const ProductPage = lazy(() =>
+const ProductPage = lazyWithRetry(() =>
   import('./components/ProductPage').then((m) => ({ default: m.ProductPage }))
 );
-const AuthAndAuditView = lazy(() =>
+const AuthAndAuditView = lazyWithRetry(() =>
   import('./components/AuthAndAuditView').then((m) => ({ default: m.AuthAndAuditView }))
 );
-const DiscoveryAutopilotView = lazy(() =>
+const DiscoveryAutopilotView = lazyWithRetry(() =>
   import('./components/DiscoveryAutopilotView').then((m) => ({ default: m.DiscoveryAutopilotView }))
 );
 import type { WhoAmIResponse } from './scientific/accessLogUtils';
@@ -60,6 +88,7 @@ import {
   retrieveScientificEvidence,
 } from './scientific/predictions';
 import type { ResearchProjectBundle } from './scientific/leadOptimization';
+import { parsePipelineProvenance } from './scientific/v137PlatformUpgrades';
 import type { WetLabMeasurement } from './scientific/dmtaEngine';
 import {
   MPO_PRESETS,
@@ -343,8 +372,79 @@ export default function App() {
     PROTEIN_TARGETS.find((item) => item.targetId === 'TARGET-GCK') ?? PROTEIN_TARGETS[0];
 
   const [activeTab, setActiveTab] = useState<NavigationTab>('workspace');
+  const [discoveryMounted, setDiscoveryMounted] = useState<boolean>(false);
+  useEffect(() => {
+    if (activeTab === 'discovery' && !discoveryMounted) {
+      setDiscoveryMounted(true);
+    }
+  }, [activeTab, discoveryMounted]);
   const [selectedTarget, setSelectedTarget] = useState<ProteinTarget>(initialTarget);
-  const [customTargets, setCustomTargets] = useState<ProteinTarget[]>([]);
+  const [customTargets, setCustomTargets] = useState<ProteinTarget[]>(() => loadSavedCustomTargets());
+  const [viewDensity, setViewDensity] = useState<'concise' | 'expert'>(() => {
+    try {
+      const saved = window.localStorage.getItem('drugdiscovery_view_density_v2');
+      if (saved === 'concise' || saved === 'expert') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'concise';
+  });
+  const [autoArchiveEnabled, setAutoArchiveEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('drugdiscovery_auto_archive_v1');
+      if (saved === 'false') return false;
+    } catch {
+      // ignore storage errors
+    }
+    return true;
+  });
+  const handleToggleAutoArchive = useCallback(() => {
+    setAutoArchiveEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('drugdiscovery_auto_archive_v1', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const [boardroomDeckOpen, setBoardroomDeckOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [guidedTourOpen, setGuidedTourOpen] = useState(false);
+  const [copilotCommand, setCopilotCommand] = useState<{ id: number; action: CopilotAction } | null>(null);
+
+  const handleToggleViewDensity = useCallback(() => {
+    setViewDensity((prev) => {
+      const next = prev === 'concise' ? 'expert' : 'concise';
+      try {
+        window.localStorage.setItem('drugdiscovery_view_density_v2', next);
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const [globalRoleFocus, setGlobalRoleFocus] = useState<GlobalRoleFocus>(() =>
+    loadGlobalRoleFocus()
+  );
+
+  const handleChangeGlobalRoleFocus = useCallback((next: GlobalRoleFocus) => {
+    setGlobalRoleFocus(next);
+    saveGlobalRoleFocus(next);
+    const mapped = mapGlobalRoleToDashboardPreset(next);
+    try {
+      window.localStorage.setItem(ROLE_FOCUS_STORAGE_KEY, mapped);
+    } catch {
+      // ignore storage errors
+    }
+    window.dispatchEvent(new CustomEvent('dd:global-role-change', { detail: mapped }));
+  }, []);
+
+  useEffect(() => {
+    saveCustomTargets(customTargets);
+  }, [customTargets]);
   const [candidates, setCandidates] = useState<CandidateInputItem[]>(
     DEFAULT_CANDIDATES_BY_TARGET[initialTarget.targetId]
   );
@@ -436,6 +536,46 @@ export default function App() {
   const [wetLabMeasurements, setWetLabMeasurements] = useState<WetLabMeasurement[]>(() =>
     loadLocalAssayFeedback('RES-2026-0001')
   );
+  // v1.30.0: Custom Corporate TPP Rule Engine & Structured ELN Wet-Lab Ledger
+  const [customTppProfiles, setCustomTppProfiles] = useState<TppRuleProfile[]>(() =>
+    loadCustomTppProfiles()
+  );
+  const [activeTppProfileId, setActiveTppProfileId] = useState<string>(() =>
+    loadActiveTppProfileId()
+  );
+  const activeTppProfile = useMemo(
+    () => resolveActiveTppProfile(activeTppProfileId, customTppProfiles),
+    [activeTppProfileId, customTppProfiles]
+  );
+  const [elnBatches, setElnBatches] = useState<ElnBatchRecord[]>(() => loadElnBatches());
+
+  const handleSelectTppProfile = useCallback((profileId: string) => {
+    setActiveTppProfileId(profileId);
+    saveActiveTppProfileId(profileId);
+  }, []);
+
+  const handleSaveCustomTppProfile = useCallback((profile: TppRuleProfile) => {
+    setCustomTppProfiles((prev) => {
+      const next = [profile, ...prev.filter((p) => p.id !== profile.id)];
+      saveCustomTppProfiles(next);
+      return next;
+    });
+    setActiveTppProfileId(profile.id);
+    saveActiveTppProfileId(profile.id);
+  }, []);
+
+  const handleUpdateElnBatches = useCallback((next: ElnBatchRecord[]) => {
+    setElnBatches(next);
+    saveElnBatches(next);
+  }, []);
+
+  const handleCreateElnBatch = useCallback((batch: ElnBatchRecord) => {
+    setElnBatches((prev) => {
+      const next = [batch, ...prev];
+      saveElnBatches(next);
+      return next;
+    });
+  }, []);
   const [reportError, setReportError] = useState<string | null>(null);
   const [chatTurns, setChatTurns] = useState<ChatTurn[]>(() =>
     loadLocalChatTurns('RES-2026-0001')
@@ -1023,6 +1163,59 @@ export default function App() {
     setCustomGoal(goal || null);
     setActiveTab('workspace');
     void executeWorkflow(target, discoveredCandidates, tasks);
+  };
+
+  const handleLoadPipelineItemToWorkspace = (item: ProgramPipelineCandidate) => {
+    const symUpper = item.targetSymbol.trim().toUpperCase();
+    const matchedTarget =
+      PROTEIN_TARGETS.find((t) => t.symbol.toUpperCase() === symUpper) ??
+      customTargets.find((t) => t.symbol.toUpperCase() === symUpper) ??
+      null;
+
+    const targetObj: ProteinTarget = matchedTarget ?? {
+      targetId: `PIPE-TGT-${symUpper.replace(/[^A-Z0-9_-]/g, '') || 'CUSTOM'}`,
+      symbol: symUpper || 'TARGET',
+      name: `${item.targetSymbol} (${item.programName})`,
+      uniprotId: 'AFDB',
+      pdbId: 'AFDB',
+      diseaseArea: item.programName.split('·')[0]?.trim() || 'Preclinical Program',
+      structureSource: 'AlphaFold DB v4',
+      resolutionAngstrom: null,
+      pLddtScore: 88.5,
+      pathway: `${item.targetSymbol} Preclinical Signaling`,
+      sequenceLength: 480,
+      sequencePreview:
+        'MSGLVPRGSHMGSAAKLVIGDGAVGKTCLLISYTTNAFPGEYIPTVFDNYSANVMVDGKPVNLGLWDTAGQEDYDRLRPLSYPQTDVFLICFSLVSPASFENVRAKWYPEVRHHCPNTPIILVGTKLDLRDDKDTIEKLKEKKLTPITYPQGLAMAKEIGAVKYLECSALTQRGLKTVFDEAIRAVLCPPPVKKRKRKCLLL',
+      bindingPocketNote: `Pipeline handoff pocket evaluation for ${item.targetSymbol} (${item.stage} / ${item.decision}).`,
+    };
+
+    const prov = parsePipelineProvenance(item);
+    const workspacePool: CandidateInputItem[] = [
+      {
+        id: `PIPE-LEAD-${item.id.slice(-8)}`,
+        name: item.moleculeName,
+        smiles: item.smiles,
+      },
+    ];
+    if (prov.parentSmiles && prov.parentSmiles !== item.smiles) {
+      workspacePool.push({
+        id: `PIPE-R0-${item.id.slice(-8)}`,
+        name: `${prov.parentName ?? 'Baseline'} [R0 基线]`,
+        smiles: prov.parentSmiles,
+      });
+    }
+    const existingDefaults = DEFAULT_CANDIDATES_BY_TARGET[targetObj.targetId] ?? [];
+    for (const def of existingDefaults.slice(0, 3)) {
+      if (!workspacePool.some((c) => c.smiles === def.smiles)) {
+        workspacePool.push(def);
+      }
+    }
+
+    handleLoadDiscoveryIntoWorkspace(
+      targetObj,
+      workspacePool,
+      `${item.programName} · ${item.moleculeName} (${item.stage}/${item.decision}) 深度湿实验前评估`
+    );
   };
 
   const handleRestoreSessionSnapshot = (snapshot: ResearchSessionSnapshot) => {
@@ -1877,6 +2070,12 @@ export default function App() {
         guestLabel={guestLabel}
         onSignInGoogle={handleSignInGoogle}
         savedRunCount={savedRuns.length}
+        viewDensity={viewDensity}
+        onToggleViewDensity={handleToggleViewDensity}
+        globalRoleFocus={globalRoleFocus}
+        onChangeGlobalRoleFocus={handleChangeGlobalRoleFocus}
+        onOpenCopilot={() => setCopilotOpen(true)}
+        onOpenGuidedTour={() => setGuidedTourOpen(true)}
       />
 
       <CommandPaletteModal
@@ -1891,6 +2090,11 @@ export default function App() {
       />
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+        <ErrorBoundary
+          resetKey={activeTab}
+          inline
+          onFallbackHome={() => setActiveTab('workspace')}
+        >
         {activeTab === 'workspace' && (
           <ResearchWorkspace
             selectedTarget={selectedTarget}
@@ -1930,23 +2134,40 @@ export default function App() {
             }
             onRestoreDefaultCandidates={handleRestoreDefaultCandidates}
             wetLabMeasurements={wetLabMeasurements}
+            viewDensity={viewDensity}
+            onToggleViewDensity={handleToggleViewDensity}
+            onOpenBoardroomDeck={() => setBoardroomDeckOpen(true)}
+            onOpenCopilot={() => setCopilotOpen(true)}
+            onOpenGuidedTour={() => setGuidedTourOpen(true)}
+            copilotCommand={copilotCommand}
+            activeTppProfile={activeTppProfile}
+            customTppProfiles={customTppProfiles}
+            onSelectTppProfile={handleSelectTppProfile}
+            onSaveCustomTppProfile={handleSaveCustomTppProfile}
           />
         )}
 
-        {activeTab === 'discovery' && (
-          <Suspense fallback={lazyFallback}>
-            <DiscoveryAutopilotView
-              onLoadIntoWorkspace={handleLoadDiscoveryIntoWorkspace}
-              onSaveDiscoveryRun={handleSaveDiscoveryRun}
-              onPromoteToPipeline={async (payload) => {
-                await handlePromoteToPipeline(payload);
-                setActiveTab('history');
-              }}
-              onPinMolecule={handlePinMolecule}
-              pinnedSmilesSet={pinnedSmilesSet}
-              onOpenBriefingDeck={(payload) => setBriefingDeckPayload(payload)}
-            />
-          </Suspense>
+        {(discoveryMounted || activeTab === 'discovery') && (
+          <div className={activeTab === 'discovery' ? '' : 'hidden'}>
+            <Suspense fallback={lazyFallback}>
+              <DiscoveryAutopilotView
+                onLoadIntoWorkspace={handleLoadDiscoveryIntoWorkspace}
+                onSaveDiscoveryRun={handleSaveDiscoveryRun}
+                autoArchiveEnabled={autoArchiveEnabled}
+                onToggleAutoArchive={handleToggleAutoArchive}
+                onPromoteToPipeline={async (payload) => {
+                  await handlePromoteToPipeline(payload);
+                  setActiveTab('history');
+                }}
+                onPinMolecule={handlePinMolecule}
+                pinnedSmilesSet={pinnedSmilesSet}
+                onOpenBriefingDeck={(payload) => setBriefingDeckPayload(payload)}
+                activeTppProfile={activeTppProfile}
+                elnBatches={elnBatches}
+                onCreateElnBatch={handleCreateElnBatch}
+              />
+            </Suspense>
+          </div>
         )}
 
         {activeTab === 'explorer' && (
@@ -1981,12 +2202,31 @@ export default function App() {
                 totalCandidates: localizedRun.evaluations.length,
               })
             }
+            viewDensity={viewDensity}
+            onToggleViewDensity={handleToggleViewDensity}
+            onOpenBoardroomDeck={() => setBoardroomDeckOpen(true)}
+            activeTppProfile={activeTppProfile}
+            customTppProfiles={customTppProfiles}
+            onSelectTppProfile={handleSelectTppProfile}
+            onSaveCustomTppProfile={handleSaveCustomTppProfile}
+            elnBatches={elnBatches}
+            onUpdateElnBatches={handleUpdateElnBatches}
+            onSyncElnMeasurementToQsar={(measurement) => {
+              const merged = [
+                measurement,
+                ...wetLabMeasurements.filter((m) => m.moleculeId !== measurement.moleculeId),
+              ];
+              handleUpdateWetLabMeasurements(merged);
+            }}
           />
         )}
 
         {activeTab === 'docking' && (
           <Suspense fallback={lazyFallback}>
-            <MolecularDocking3DView currentRun={localizedRun} />
+            <MolecularDocking3DView
+              currentRun={localizedRun}
+              onAddCandidate={handleAddCandidate}
+            />
           </Suspense>
         )}
 
@@ -2030,9 +2270,11 @@ export default function App() {
               onPromoteActiveLead={handlePromoteActiveRunLead}
               onUpdatePipelineItem={handleUpdatePipelineItem}
               onArchivePipelineItem={handleArchivePipelineItem}
+              onLoadPipelineToWorkspace={handleLoadPipelineItemToWorkspace}
               guestLabel={guestLabel}
               wetLabMeasurements={wetLabMeasurements}
               onPreviewShareId={handleOpenSharePreview}
+              isAdmin={Boolean(user?.emailVerified && user.email?.toLowerCase() === 'kandodotang@gmail.com')}
             />
           </Suspense>
         )}
@@ -2066,6 +2308,7 @@ export default function App() {
             />
           </Suspense>
         )}
+        </ErrorBoundary>
       </main>
 
       <footer className="border-t border-slate-200 bg-white mt-8">
@@ -2103,6 +2346,89 @@ export default function App() {
         target={briefingDeckPayload?.target ?? localizedRun.target}
         diseaseQuery={briefingDeckPayload?.diseaseQuery}
         totalCandidates={briefingDeckPayload?.totalCandidates ?? localizedRun.evaluations.length}
+      />
+      <BoardroomSlideDeckModal
+        isOpen={boardroomDeckOpen}
+        onClose={() => setBoardroomDeckOpen(false)}
+        currentRun={localizedRun}
+        researchGoal={effectiveResearchGoal}
+      />
+      <GuidedDiscoveryTourModal
+        open={guidedTourOpen}
+        onClose={() => setGuidedTourOpen(false)}
+        onNavigateTab={setActiveTab}
+      />
+      <MedChemCopilotDrawer
+        isOpen={copilotOpen}
+        onClose={() => setCopilotOpen(false)}
+        currentRun={localizedRun}
+        availableTargets={allAvailableTargets}
+        onExecuteAction={(action) => {
+          if (
+            action.type === 'apply_filter' ||
+            action.type === 'reset_filter' ||
+            action.type === 'open_compare' ||
+            action.type === 'open_sanitizer'
+          ) {
+            setActiveTab('workspace');
+            setCopilotCommand({ id: Date.now(), action });
+            if (action.type === 'open_compare' || action.type === 'open_sanitizer') {
+              setCopilotOpen(false);
+            }
+            return locale === 'en' ? `Executed: ${action.label}` : `已执行工作台指令：${action.label}`;
+          }
+          if (action.type === 'switch_target') {
+            const match = allAvailableTargets.find(
+              (tItem) => tItem.symbol.toLowerCase() === action.targetSymbol.toLowerCase()
+            );
+            if (match) {
+              handleChangeTarget(match.targetId);
+              setActiveTab('workspace');
+              return locale === 'en'
+                ? `Switched active target to ${match.symbol}`
+                : `已切换当前靶点为 ${match.symbol} 并完成重算`;
+            }
+          }
+          if (action.type === 'open_docking') {
+            setActiveTab('docking');
+            setCopilotOpen(false);
+            return locale === 'en' ? 'Opened 3D Molecular Docking' : '已跳转 3D 分子对接实验室';
+          }
+          if (action.type === 'open_sketcher') {
+            const targetMol =
+              localizedRun.evaluations.find((e) => e.moleculeId === action.moleculeId) ??
+              localizedRun.evaluations[0];
+            if (targetMol) {
+              handleInspectMolecule(targetMol.smiles, targetMol.name);
+            } else {
+              setActiveTab('explorer');
+            }
+            setCopilotOpen(false);
+            return locale === 'en' ? 'Opened 2D Molecular Sketcher' : '已在 2D 分子画板载入该分子';
+          }
+          if (action.type === 'open_boardroom') {
+            setBoardroomDeckOpen(true);
+            setCopilotOpen(false);
+            return locale === 'en' ? 'Opened 5-Slide Boardroom Deck' : '已打开 5 页立项汇报 PPT/PDF';
+          }
+          if (action.type === 'open_pareto') {
+            setActiveTab('predictions');
+            setCopilotOpen(false);
+            window.setTimeout(() => {
+              document.getElementById('pareto-mmp-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 180);
+            return locale === 'en' ? 'Opened Pareto Frontier & MMP ΔΔG' : '已定位至帕累托前沿与 MMP ΔΔG 模块';
+          }
+          if (action.type === 'open_dmta_kanban') {
+            setActiveTab('history');
+            setCopilotOpen(false);
+            window.setTimeout(() => {
+              document.getElementById('dmta-kanban-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 220);
+            return locale === 'en' ? 'Opened DMTA Collaboration Kanban' : '已定位至 DMTA 团队协作看板';
+          }
+          return action.label;
+        }}
       />
     </div>
   );

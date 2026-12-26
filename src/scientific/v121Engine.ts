@@ -984,7 +984,7 @@ export function buildExecutivePrintableDossierData(
 
   return {
     generatedDate: new Date().toISOString().slice(0, 10),
-    platformVersion: 'v1.25.0',
+    platformVersion: 'v1.31.0',
     moleculeName: evaluation.name,
     smiles: evaluation.smiles,
     targetSymbol: target.symbol,

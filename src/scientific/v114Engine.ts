@@ -155,69 +155,253 @@ export function diagnoseLeadBottlenecks(
   return issues.slice(0, 4);
 }
 
-/** Deterministic fallback evolution rounds if Gemini is unavailable or yields invalid SMILES */
+/** Race an async task against a strict deadline while always clearing the timer to prevent leaks */
+export async function withAsyncTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<T> {
+  const safeMs = Math.max(250, Math.round(timeoutMs));
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(timeoutMessage);
+          err.name = 'TimeoutError';
+          reject(err);
+        }, safeMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export function buildEvolutionCacheKey(params: {
+  targetSymbol: string;
+  parentCanonicalSmiles: string;
+  modality: DiscoveryModality;
+  locale: string;
+  bottleneckCodes: string[];
+  seed?: number;
+}): string {
+  const normTarget = params.targetSymbol.trim().toUpperCase();
+  const normCodes = [...params.bottleneckCodes].sort().join(',');
+  const normSeed = Number.isFinite(params.seed) ? Math.trunc(Number(params.seed)) : 42;
+  return `evolve:${normTarget}:${params.modality}:${params.locale}:${normSeed}:${normCodes}:${params.parentCanonicalSmiles}`;
+}
+
+interface DeterministicEditOp {
+  suffix: string;
+  apply: (smiles: string) => string[];
+  rationaleZh: string;
+  rationaleEn: string;
+}
+
+const EVOLUTION_ROUND_OPS: Array<{ round: number; ops: DeterministicEditOp[] }> = [
+  {
+    round: 1,
+    ops: [
+      {
+        suffix: 'R1-Morph',
+        apply: (s) => [
+          s.replace(/N(\d)CCN\(C\)CC\1/, 'N$1CCOCC$1'),
+          s.replace(/N(\d)CCCC\1/, 'N$1CCOCC$1'),
+          s.replace(/\(Cl\)/, '(F)'),
+          s.replace(/c1ccccc1/, 'c1ccncc1'),
+          s.replace(/c2ccccc2/, 'c2ccncc2'),
+          s.replace(/c3ccccc3/, 'c3ccncc3'),
+          s.replace(/cc1$/, 'nc1'),
+          s.replace(/cc2$/, 'nc2'),
+          s.replace(/cc3$/, 'nc3'),
+        ],
+        rationaleZh: 'R1 氮杂/吗啉/氯→氟生物电子等排修饰：降低碱性胺 pKa 与芳香亲脂性，缓解 hERG 与 SafetyScreen-8 脱靶警示。',
+        rationaleEn: 'R1 aza-scan / morpholine / Cl→F bioisostere: lowers basic amine pKa and lipophilicity to attenuate hERG & off-target alerts.',
+      },
+      {
+        suffix: 'R1-Aza',
+        apply: (s) => [
+          s.replace(/c1ccc\(/, 'c1ncc('),
+          s.replace(/c2ccc\(/, 'c2ncc('),
+          s.replace(/c3ccc\(/, 'c3ncc('),
+          s.replace(/ccc1/, 'cnc1'),
+          s.replace(/ccc2/, 'cnc2'),
+          s.replace(/CCCC/, 'CCOC'),
+        ],
+        rationaleZh: 'R1 杂环氮原子引入（CH→N）：在不破坏核心药效团前提下提升 TPSA（+12 Å²）并压低 cLogP。',
+        rationaleEn: 'R1 ring nitrogen walk (CH→N): raises TPSA (+12 Å²) and lowers cLogP while preserving core pharmacophore.',
+      },
+    ],
+  },
+  {
+    round: 2,
+    ops: [
+      {
+        suffix: 'R2-FBlock',
+        apply: (s) => [
+          s.replace(/c1ccccc1/, 'c1ccc(F)cc1'),
+          s.replace(/c2ccccc2/, 'c2ccc(F)cc2'),
+          s.replace(/c3ccccc3/, 'c3ccc(F)cc3'),
+          s.replace(/cc1\)/, 'c(F)c1)'),
+          s.replace(/cc2\)/, 'c(F)c2)'),
+          s.replace(/cc3\)/, 'c(F)c3)'),
+          s.replace(/cc1$/, 'c(F)c1'),
+          s.replace(/cc2$/, 'c(F)c2'),
+          s.replace(/\(Cl\)/, '(OC)'),
+          s.replace(/C\(=O\)O/, 'C(=O)N(C)C'),
+        ],
+        rationaleZh: 'R2 CYP3A4 代谢软点氟封端与极性阻断：降低肝微粒体清除率 CL_int，压低人体预测首日给药剂量（FIH QD）。',
+        rationaleEn: 'R2 metabolic soft-spot fluorination & polarity cap: cuts CYP3A4 CL_int and reduces predicted FIH daily human dose.',
+      },
+      {
+        suffix: 'R2-PyrF',
+        apply: (s) => [
+          s.replace(/c1ccncc1/, 'c1cc(F)ncc1'),
+          s.replace(/c2ccncc2/, 'c2cc(F)ncc2'),
+          s.replace(/c1ccc\(/, 'c1cc(F)c('),
+          s.replace(/c2ccc\(/, 'c2cc(F)c('),
+          s.replace(/NC\(=O\)/, 'N(C)C(=O)'),
+        ],
+        rationaleZh: 'R2 氟代吡啶/酰胺构象锁定：封阻氧化代谢热点并强化口袋氢键稳定性，改善治疗窗 TI。',
+        rationaleEn: 'R2 fluoro-pyridine / amide conformational lock: blocks oxidative metabolism and widens therapeutic index.',
+      },
+    ],
+  },
+  {
+    round: 3,
+    ops: [
+      {
+        suffix: 'R3-Sp3Sol',
+        apply: (s) => [
+          s.replace(/c1ccccc1/, 'c1cc(OC)cnc1'),
+          s.replace(/c2ccccc2/, 'c2cc(OC)cnc2'),
+          s.replace(/c3ccccc3/, 'c3cc(OC)cnc3'),
+          s.replace(/\(Cl\)/, '(CO)'),
+          s.replace(/\(F\)/, '(OC)'),
+          s.replace(/cc1\)/, 'c(OC)c1)'),
+          s.replace(/cc2\)/, 'c(OC)c2)'),
+          s.replace(/cc1$/, 'c(CO)c1'),
+          s.replace(/cc2$/, 'c(CO)c2'),
+          s.replace(/C\(=O\)NC/, 'C(=O)N(CCO)C'),
+        ],
+        rationaleZh: 'R3 sp³ 极性增溶修饰（甲氧基/羟甲基/羟乙基）：打断晶格堆叠显著提升 ESOL 水溶性，同时保持洁净 SafetyScreen-8 谱。',
+        rationaleEn: 'R3 sp³ solubilizing cap (methoxy / hydroxymethyl / hydroxyethyl): disrupts crystal packing to improve ESOL LogS with clean safety.',
+      },
+      {
+        suffix: 'R3-Pyrim',
+        apply: (s) => [
+          s.replace(/c1ncc/, 'c1ncn'),
+          s.replace(/c2ncc/, 'c2ncn'),
+          s.replace(/c1ccc/, 'c1cnc'),
+          s.replace(/c2ccc/, 'c2cnc'),
+          s.replace(/c3ccc/, 'c3cnc'),
+          s.replace(/CC\(/, 'C(CO)('),
+        ],
+        rationaleZh: 'R3 嘧啶/极性杂环综合平衡：进一步提升 QED 与口服生物利用度，实现 R0→R3 多参数 MPO 收敛。',
+        rationaleEn: 'R3 pyrimidine / polar heterocycle balance: raises QED and oral bioavailability for R0→R3 MPO convergence.',
+      },
+    ],
+  },
+];
+
+const SAFE_BACKUP_ROUNDS: Array<{ round: number; suffix: string; smiles: string; rationaleZh: string; rationaleEn: string }> = [
+  {
+    round: 1,
+    suffix: 'R1-AzaRef',
+    smiles: 'Fc1ccc(C(=O)Nc2cc(N3CCOCC3)ncn2)cc1',
+    rationaleZh: 'R1 氟代芳酰胺-吗啉嘧啶低毒优化体：控制碱性胺 pKa 与芳香脂溶性，改善 hERG 安全窗口。',
+    rationaleEn: 'R1 fluoro-benzamide morpholino-pyrimidine analog: moderates pKa and lipophilicity for improved hERG margin.',
+  },
+  {
+    round: 2,
+    suffix: 'R2-FBlockRef',
+    smiles: 'COc1ncc(C(=O)Nc2ccc(F)c(F)c2)cn1',
+    rationaleZh: 'R2 双氟代谢阻断-甲氧基吡嗪优化体：阻断 CYP3A4 氧化软点并降低预测人体 FIH 日剂量。',
+    rationaleEn: 'R2 difluoro metabolic-block methoxy-pyrazine analog: blocks CYP3A4 oxidation and cuts predicted FIH dose.',
+  },
+  {
+    round: 3,
+    suffix: 'R3-Sp3OptRef',
+    smiles: 'COc1ncc(NC(=O)c2ccc(F)cc2C2CC2)cn1',
+    rationaleZh: 'R3 环丙基 sp³ 构象扭转与水溶性平衡体：提升 Fsp³ 与溶解度，保持高洁净度脱靶谱。',
+    rationaleEn: 'R3 cyclopropyl sp³ twist & solubility-balanced analog: raises Fsp³ and LogS while keeping off-target panel clean.',
+  },
+];
+
+/** Deterministic fallback evolution rounds if Gemini times out, circuit-breaks, or yields invalid SMILES */
 export function buildDeterministicEvolutionFallback(
   parentName: string,
   parentSmiles: string,
-  bottlenecks: EvolutionBottleneck[]
+  bottlenecks: EvolutionBottleneck[],
+  locale: 'zh' | 'ja' | 'en' = 'zh'
 ): EvolutionCandidateInput[] {
   const b0 = bottlenecks[0]?.code ?? 'OPTIMIZE_MPO';
   const b1 = bottlenecks[1]?.code ?? b0;
+  const b2 = bottlenecks[2]?.code ?? b0;
+  const targetByRound = [b0, b1, b2];
+  const isEn = locale === 'en';
+
+  const parentCheck = analyzeMolecule(parentSmiles);
+  const canonicalParent = parentCheck.success ? parentCheck.descriptors.canonicalSmiles : parentSmiles.trim();
+  const seen = new Set<string>([canonicalParent, parentSmiles.trim()]);
   const variants: EvolutionCandidateInput[] = [];
 
-  const transforms: Array<{
-    round: number;
-    suffix: string;
-    apply: (s: string) => string;
-    rationale: string;
-    target: string;
-  }> = [
-    {
-      round: 1,
-      suffix: 'R1-Morph',
-      apply: (s) => {
-        if (/N\dCCN\(C\)CC\d/.test(s)) return s.replace(/N(\d)CCN\(C\)CC\1/, 'N$1CCOCC$1');
-        if (/c1ccccc1/.test(s)) return s.replace('c1ccccc1', 'c1cc(F)cnc1');
-        return `${s}F`;
-      },
-      rationale: 'Swap basic amine / phenyl ring for morpholine or fluoro-pyridine to reduce hERG & raise polarity',
-      target: b0,
-    },
-    {
-      round: 2,
-      suffix: 'R2-FBlock',
-      apply: (s) => {
-        const step1 = /N\dCCN\(C\)CC\d/.test(s) ? s.replace(/N(\d)CCN\(C\)CC\1/, 'N$1CCOCC$1') : s;
-        if (/cc1/.test(step1) && !step1.includes('(F)')) return step1.replace('cc1', 'c(F)c1');
-        if (/c1ccc/.test(step1)) return step1.replace('c1ccc', 'c1ncc');
-        return `Fc1ccc(C(=O)Nc2cnc(N3CCOCC3)nc2)cc1`;
-      },
-      rationale: 'Introduce metabolic-blocking fluorine and ring nitrogen to lower CL_int and FIH daily dose',
-      target: b1,
-    },
-    {
-      round: 3,
-      suffix: 'R3-Sp3Opt',
-      apply: (s) => {
-        if (/c1ccccc1/.test(s)) return s.replace('c1ccccc1', 'c1cc(OC)cnc1');
-        return 'COc1ncc(NC(=O)c2ccc(F)cc2C2CC2)cn1';
-      },
-      rationale: 'Add sp³ cyclopropyl/methoxy solubility-boosting motif while maintaining clean SafetyScreen-8 profile',
-      target: b0,
-    },
-  ];
+  // Progressive lineage: each round tries edits on the previous valid round AND parentSmiles
+  let lineageSmiles = parentSmiles.trim();
 
-  for (const t of transforms) {
-    const candidateSmiles = t.apply(parentSmiles);
-    const check = analyzeMolecule(candidateSmiles);
-    if (check.success) {
-      variants.push({
-        round: t.round,
-        name: `${parentName}-${t.suffix}`,
-        smiles: check.descriptors.canonicalSmiles,
-        editRationale: t.rationale,
-        targetedBottleneck: t.target,
-      });
+  for (let rIdx = 0; rIdx < EVOLUTION_ROUND_OPS.length; rIdx += 1) {
+    const roundSpec = EVOLUTION_ROUND_OPS[rIdx];
+    let matched: EvolutionCandidateInput | null = null;
+    const sources = lineageSmiles === parentSmiles.trim()
+      ? [parentSmiles.trim(), canonicalParent]
+      : [lineageSmiles, parentSmiles.trim(), canonicalParent];
+
+    for (const op of roundSpec.ops) {
+      if (matched) break;
+      for (const src of sources) {
+        if (matched) break;
+        const proposals = op.apply(src);
+        for (const prop of proposals) {
+          if (!prop || prop === src || prop.includes('.')) continue;
+          const check = analyzeMolecule(prop);
+          if (!check.success) continue;
+          const canon = check.descriptors.canonicalSmiles;
+          if (seen.has(canon)) continue;
+          seen.add(canon);
+          lineageSmiles = prop;
+          matched = {
+            round: roundSpec.round,
+            name: `${parentName}-${op.suffix}`,
+            smiles: canon,
+            editRationale: isEn ? op.rationaleEn : op.rationaleZh,
+            targetedBottleneck: targetByRound[rIdx] ?? b0,
+          };
+          break;
+        }
+      }
+    }
+
+    if (!matched) {
+      const backup = SAFE_BACKUP_ROUNDS[rIdx];
+      const backupCheck = analyzeMolecule(backup.smiles);
+      if (backupCheck.success && !seen.has(backupCheck.descriptors.canonicalSmiles)) {
+        seen.add(backupCheck.descriptors.canonicalSmiles);
+        matched = {
+          round: backup.round,
+          name: `${parentName}-${backup.suffix}`,
+          smiles: backupCheck.descriptors.canonicalSmiles,
+          editRationale: isEn ? backup.rationaleEn : backup.rationaleZh,
+          targetedBottleneck: targetByRound[rIdx] ?? b0,
+        };
+      }
+    }
+
+    if (matched) {
+      variants.push(matched);
     }
   }
 
@@ -836,7 +1020,7 @@ export function buildPreIndMarkdownDossier(params: {
   const lines: string[] = [
     `# Pre-IND Candidate Nomination & Markush IP Summary`,
     ``,
-    `- **Generated**: ${dateStr} (旺财工作室 · DrugDiscovery AI Platform v1.25.0)`,
+    `- **Generated**: ${dateStr} (旺财工作室 · DrugDiscovery AI Platform v1.31.0)`,
     `- **Disease / Indication**: ${diseaseQuery || target.diseaseArea}`,
     `- **Nominated Target**: ${target.symbol} (${target.name}) | UniProt: \`${target.uniprotId}\` | PDB: \`${target.pdbId}\``,
     `- **Nominated Lead Compound**: **${leadName}**`,

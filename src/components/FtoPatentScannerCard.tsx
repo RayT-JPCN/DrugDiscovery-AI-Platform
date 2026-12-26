@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ExternalLink,
+  FileText,
   GitBranch,
   Loader2,
   Pin,
@@ -15,6 +16,10 @@ import {
   type FtoScanReport,
   type RawPubChemSimilarityHit,
 } from '../scientific/v116Engine';
+import {
+  buildMarkushPatentSearchBrief,
+  buildStandardizedExportFilename,
+} from '../scientific/v129ReliabilityEngine';
 import type { ProteinTarget } from '../scientific/types';
 
 interface FtoPatentScannerCardProps {
@@ -153,6 +158,36 @@ export const FtoPatentScannerCard: React.FC<FtoPatentScannerCardProps> = ({
           </label>
           <button
             type="button"
+            data-testid="export-markush-brief-btn"
+            onClick={() => {
+              const md = buildMarkushPatentSearchBrief({
+                moleculeName,
+                smiles,
+                target,
+                ftoReport: report,
+              });
+              const filename = buildStandardizedExportFilename(
+                target.symbol,
+                'Markush_FTO_Search_Brief',
+                'md'
+              );
+              const blob = new Blob([md], { type: 'text/markdown;charset=utf-8;' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = filename;
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-xs"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>
+              {locale === 'en' ? 'Export Markush Brief (.md)' : '一键生成 Markush 检索需求书 (.md)'}
+            </span>
+          </button>
+          <button
+            type="button"
             data-testid="run-fto-scan-btn"
             disabled={isScanning}
             onClick={() => void handleRunLiveScan()}
@@ -166,6 +201,24 @@ export const FtoPatentScannerCard: React.FC<FtoPatentScannerCardProps> = ({
             <span>{isScanning ? copy.scanningBtn : copy.scanBtn}</span>
           </button>
         </div>
+      </div>
+
+      {/* v1.29.0: Explicit FTO Non-Novelty Legal Boundary Disclaimer */}
+      <div
+        data-testid="fto-non-novelty-disclaimer"
+        className="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-950"
+      >
+        <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+        <p className="leading-relaxed">
+          <strong className="font-semibold">
+            {locale === 'en'
+              ? 'Non-Novelty Disclaimer (Similarity Screen Only): '
+              : '非专利新颖性结论声明：'}
+          </strong>
+          {locale === 'en'
+            ? 'This FTO check only computes 2D Morgan/PubChem Tanimoto similarity against public structures and does NOT constitute legal patentability or Freedom-to-Operate clearance. Export the Markush Search Brief above for formal attorney review in SciFinder / PatSnap / Derwent.'
+            : '此处 FTO 仅基于 2D Tanimoto 指纹相似度进行公开库初筛，绝不构成专利新颖性、创造性或自由实施（FTO）法律意见；低相似度分子仍可能落入现有通式（Markush）权利要求范围，立项前请点击右上角导出《Markush 检索需求书》交由专业专利代理师复核。'}
+        </p>
       </div>
 
       {/* Verdict & Novelty Telemetry Row */}
@@ -184,6 +237,12 @@ export const FtoPatentScannerCard: React.FC<FtoPatentScannerCardProps> = ({
             <span aria-hidden="true" className="text-slate-300">·</span>
             <span className="font-mono tabular-nums text-slate-800 font-semibold">
               Max Tanimoto {report.maxTanimoto.toFixed(3)} · Novelty {report.noveltyPct}%
+            </span>
+            <span
+              data-testid="fto-card-non-patent-badge"
+              className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold"
+            >
+              {locale === 'en' ? 'Non-Patent Conclusion' : '非专利结论'}
             </span>
           </div>
           <p className="text-xs text-slate-700">{report.summaryHeadline}</p>

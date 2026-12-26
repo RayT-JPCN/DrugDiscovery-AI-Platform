@@ -913,7 +913,7 @@ export function buildExecutiveBriefingDeck(params: {
 export function exportExecutiveBriefingMarkdown(deck: ExecutiveBriefingDeckData): string {
   return [
     `# Executive Go/No-Go Briefing Deck — ${deck.moleculeName} (${deck.targetSymbol})`,
-    `- Date: ${deck.generatedDate} | Platform v1.25.0`,
+    `- Date: ${deck.generatedDate} | Platform v1.31.0`,
     `- Indication: ${deck.diseaseArea}`,
     `- Board Verdict: **${deck.boardVerdict}** (MPO ${deck.compositeScore.toFixed(1)}/100)`,
     ``,

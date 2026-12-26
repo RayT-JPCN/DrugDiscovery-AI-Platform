@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { Activity, ChevronDown, ChevronUp, Download, Layers, Pause, Play, RotateCcw } from 'lucide-react';
+import { Activity, Camera, ChevronDown, ChevronUp, Database, Download, Layers, Pause, Play, RotateCcw, Upload, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { ADVANCED_TRANSLATIONS } from '../i18n/advancedTranslations';
 import { ANALYTICS_TRANSLATIONS } from '../i18n/analyticsTranslations';
@@ -29,14 +29,25 @@ import { simulateMdTrajectory100Ns } from '../scientific/v118Engine';
 import { computeComplexInference } from '../scientific/inferenceEngine';
 import { exportCandidatesSdf, exportDockedComplexPdb } from '../scientific/chemExport';
 import { buildPymolScript, computePocketPlipComparison } from '../scientific/pymolExport';
+import {
+  parseUploadedPdbText,
+  parseUploadedSdfLigand,
+  validatePdbIdInput,
+  type ParsedSdfOverlayLigand,
+} from '../scientific/pdbStructureEngine';
 import type { ResearchProjectRun } from '../scientific/types';
 import { AlphaFoldConfidencePanel } from './AlphaFoldConfidencePanel';
 import { MutationalResistanceCard } from './MutationalResistanceCard';
 import { InteractionDiagram2DCard } from './InteractionDiagram2DCard';
 import { FepWaterMapCard } from './FepWaterMapCard';
+import { analyzeMultiLigandCoPose } from '../scientific/v130PortfolioElnEngine';
+import { LiveStructurePocketRepairCard } from './LiveStructurePocketRepairCard';
+import type { PocketInteractionDiagnostic } from '../scientific/v133Engine';
+import type { AtomicCoCrystalAtom, AtomicPocketResidue } from '../scientific/v134Engine';
 
 interface MolecularDocking3DViewProps {
   currentRun: ResearchProjectRun;
+  onAddCandidate?: (name: string, smiles: string) => string | null;
 }
 
 const ELEMENT_COLOR: Record<string, number> = {
@@ -278,6 +289,7 @@ function buildProteinPocketHelices(): THREE.Group {
 
 export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
   currentRun,
+  onAddCandidate,
 }) => {
   const { locale } = useI18n();
   const d = ADVANCED_TRANSLATIONS[locale].docking;
@@ -293,10 +305,18 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     currentRun.evaluations[0]?.moleculeId ?? ''
   );
   const [overlayMolId, setOverlayMolId] = useState<string>('');
+  const [secondOverlayMolId, setSecondOverlayMolId] = useState<string>('');
   const [showPharmacophore, setShowPharmacophore] = useState<boolean>(false);
   const [selectedPoseIdx, setSelectedPoseIdx] = useState<number>(1);
   const [colorMode, setColorMode] = useState<'domain' | 'plddt'>('plddt');
   const [showPocket, setShowPocket] = useState(true);
+  const [showRealBackbone, setShowRealBackbone] = useState(true);
+  const [realBackboneData, setRealBackboneData] = useState<{
+    source: string;
+    sourceMode: string;
+    residueCount: number;
+    caPoints: Array<[number, number, number, number]>;
+  } | null>(null);
   const [showContacts, setShowContacts] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
   const [explodeFactor, setExplodeFactor] = useState(0);
@@ -305,6 +325,267 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [mdFrameIdx, setMdFrameIdx] = useState<number>(0);
   const [mdPlaying, setMdPlaying] = useState<boolean>(false);
+
+  // v1.28.0: Custom RCSB PDB ID fetch & local .pdb/.sdf file upload state
+  const [customPdbInput, setCustomPdbInput] = useState<string>(currentRun.target.pdbId || '4IXC');
+  const [customPdbLoading, setCustomPdbLoading] = useState<boolean>(false);
+  const [customPdbStatus, setCustomPdbStatus] = useState<string | null>(null);
+  const [customPdbError, setCustomPdbError] = useState<string | null>(null);
+  const [uploadedSdfOverlay, setUploadedSdfOverlay] = useState<ParsedSdfOverlayLigand | null>(null);
+  const structureFileInputRef = useRef<HTMLInputElement | null>(null);
+  const viewportAnchorRef = useRef<HTMLDivElement | null>(null);
+
+  // v1.34.0: Live atomic 6Å pocket residues + co-crystal HETATM ligand + clicked residue camera focus
+  const [liveAtomicPocket, setLiveAtomicPocket] = useState<{
+    targetSymbol: string;
+    source: string;
+    pdbId: string | null;
+    pocketResidues: AtomicPocketResidue[];
+    cocrystalLigandName: string | null;
+    cocrystalAtoms: AtomicCoCrystalAtom[];
+  } | null>(null);
+  const [focusedResidue, setFocusedResidue] = useState<{
+    id: string;
+    label: string;
+    interactionType: string;
+    distanceAngstrom: number;
+    targetPos: [number, number, number];
+  } | null>(null);
+
+  useEffect(() => {
+    setCustomPdbInput(currentRun.target.pdbId || '4IXC');
+    setCustomPdbStatus(null);
+    setCustomPdbError(null);
+  }, [currentRun.target.pdbId]);
+
+  const handleFetchCustomPdb = async () => {
+    const validId = validatePdbIdInput(customPdbInput);
+    if (!validId) {
+      setCustomPdbError(
+        locale === 'en'
+          ? 'Enter a valid 4-character RCSB PDB ID (e.g. 4IXC, 1M17, 6OIM).'
+          : '请输入有效的 4 位 RCSB PDB 编号（如 4IXC、1M17、6OIM）。'
+      );
+      return;
+    }
+    setCustomPdbLoading(true);
+    setCustomPdbError(null);
+    try {
+      const resp = await fetch(`/api/external/pdb-backbone?pdbId=${encodeURIComponent(validId)}`);
+      const data = await resp.json();
+      if (!resp.ok || !Array.isArray(data.caPoints)) {
+        setCustomPdbError(data.error || 'PDB fetch failed');
+      } else {
+        setRealBackboneData({
+          source: String(data.source ?? `RCSB PDB (${validId})`),
+          sourceMode: String(data.sourceMode ?? 'live_rcsb_pdb'),
+          residueCount: Number(data.residueCount ?? data.caPoints.length),
+          caPoints: data.caPoints,
+        });
+        setShowRealBackbone(true);
+        setCustomPdbStatus(
+          locale === 'en'
+            ? `Loaded ${data.source ?? validId} (${data.residueCount ?? data.caPoints.length} Cα residues) into 3D viewport.`
+            : `已实时载入 ${data.source ?? validId}（${data.residueCount ?? data.caPoints.length} 个 Cα 骨架残基）至 3D 口袋视图。`
+        );
+      }
+    } catch {
+      setCustomPdbError(locale === 'en' ? 'Network error while fetching RCSB PDB.' : '拉取 RCSB PDB 结构时发生网络异常。');
+    } finally {
+      setCustomPdbLoading(false);
+    }
+  };
+
+  // v1.34.0: Load real atomic PDB/AlphaFold Cα + 6Å pocket residues + co-crystal ligand into 3D scene
+  const handleLoadLiveAtomicPdb = async (payload: {
+    pdbId: string | null;
+    uniprotId: string | null;
+    targetSymbol: string;
+  }) => {
+    setCustomPdbLoading(true);
+    setCustomPdbError(null);
+    try {
+      const qs = new URLSearchParams();
+      if (payload.pdbId) qs.set('pdbId', payload.pdbId);
+      if (payload.uniprotId) qs.set('uniprotId', payload.uniprotId);
+      qs.set('symbol', payload.targetSymbol);
+      const resp = await fetch(`/api/structure/pdb-coords?${qs.toString()}`);
+      const data = await resp.json();
+      if (!resp.ok || !Array.isArray(data.caPoints)) {
+        setCustomPdbError(data.error || 'Atomic PDB load failed');
+        return;
+      }
+      setRealBackboneData({
+        source: String(data.source ?? payload.pdbId ?? payload.targetSymbol),
+        sourceMode: String(data.sourceMode ?? 'live_rcsb_pdb'),
+        residueCount: Number(data.residueCount ?? data.caPoints.length),
+        caPoints: data.caPoints,
+      });
+      setLiveAtomicPocket({
+        targetSymbol: payload.targetSymbol || currentRun.target.symbol,
+        source: String(data.source ?? payload.pdbId ?? payload.targetSymbol),
+        pdbId: data.pdbId ?? payload.pdbId,
+        pocketResidues: Array.isArray(data.pocketResidues) ? data.pocketResidues : [],
+        cocrystalLigandName: typeof data.cocrystalLigandName === 'string' ? data.cocrystalLigandName : null,
+        cocrystalAtoms: Array.isArray(data.cocrystalAtoms) ? data.cocrystalAtoms : [],
+      });
+      setShowRealBackbone(true);
+      setFocusedResidue(null);
+      if (payload.pdbId) setCustomPdbInput(payload.pdbId);
+      setCustomPdbStatus(
+        locale === 'en'
+          ? `Injected real atomic structure ${data.source} (${data.residueCount} Cα, ${(data.pocketResidues ?? []).length} pocket residues${data.cocrystalLigandName ? `, co-crystal ${data.cocrystalLigandName}` : ''}) into 3D viewport.`
+          : `已将实测原子结构 ${data.source}（${data.residueCount} 个 Cα 骨架、${(data.pocketResidues ?? []).length} 个 6Å 口袋残基${data.cocrystalLigandName ? `、共晶配体 ${data.cocrystalLigandName}` : ''}）载入上方 3D 画布。`
+      );
+      viewportAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch {
+      setCustomPdbError(
+        locale === 'en' ? 'Network error loading atomic PDB coordinates.' : '拉取实测原子坐标时发生网络异常。'
+      );
+    } finally {
+      setCustomPdbLoading(false);
+    }
+  };
+
+  // v1.34.0: Focus Three.js camera & highlight beacon on clicked diagnostic residue
+  const handleFocusResidueDiagnostic = (diag: PocketInteractionDiagnostic) => {
+    const token = diag.residue.split(/\s+/)[0]?.toLowerCase() ?? '';
+    let pos: [number, number, number] = [0, 0, 0];
+
+    const matchedAtomic = liveAtomicPocket?.pocketResidues.find(
+      (r) => r.label.toLowerCase() === token || diag.residue.toLowerCase().includes(r.label.toLowerCase())
+    );
+    if (matchedAtomic) {
+      pos = [matchedAtomic.x, matchedAtomic.y, matchedAtomic.z];
+    } else if (dockingResult && dockingResult.residues.length > 0) {
+      const matchedDock =
+        dockingResult.residues.find((r) => r.label.toLowerCase() === token) ??
+        dockingResult.residues[
+          Math.abs(diag.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0)) %
+            dockingResult.residues.length
+        ];
+      const pocketScale = 1 + explodeFactor * 0.45;
+      pos = [
+        matchedDock.x * pocketScale,
+        matchedDock.y * pocketScale,
+        matchedDock.z * pocketScale,
+      ];
+    }
+
+    setFocusedResidue({
+      id: diag.id,
+      label: diag.residue,
+      interactionType: diag.interactionType,
+      distanceAngstrom: diag.distanceAngstrom,
+      targetPos: pos,
+    });
+
+    const api = sceneApiRef.current;
+    if (api) {
+      const targetVec = new THREE.Vector3(pos[0], pos[1], pos[2]);
+      api.controls.target.copy(targetVec);
+      const offsetDir = targetVec.lengthSq() > 0.05 ? targetVec.clone().normalize() : new THREE.Vector3(0.4, 0.3, 1).normalize();
+      api.camera.position.copy(targetVec.clone().add(offsetDir.multiplyScalar(5.8)).add(new THREE.Vector3(0, 1.2, 2.2)));
+      api.controls.update();
+      api.requestRender();
+    }
+    viewportAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleUploadStructureFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024) {
+      setCustomPdbError(locale === 'en' ? 'Structure file exceeds 4 MB limit.' : '结构文件超过 4 MB 限制。');
+      e.target.value = '';
+      return;
+    }
+    const lowerName = file.name.toLowerCase();
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      setCustomPdbError(null);
+      if (lowerName.endsWith('.sdf') || lowerName.endsWith('.mol')) {
+        const parsed = parseUploadedSdfLigand(text, file.name);
+        if (!parsed.ok) {
+          setCustomPdbError(parsed.error);
+          return;
+        }
+        setOverlayMolId('');
+        setUploadedSdfOverlay(parsed.data);
+        setCustomPdbStatus(
+          locale === 'en'
+            ? `Overlaying custom SDF ligand "${parsed.data.name}" (${parsed.data.heavyAtomCount} heavy atoms) in amber.`
+            : `已将本地配体「${parsed.data.name}」（${parsed.data.heavyAtomCount} 重原子）以琥珀金色叠合至 3D 口袋。`
+        );
+      } else {
+        const parsed = parseUploadedPdbText(text, file.name);
+        if (!parsed.ok) {
+          setCustomPdbError(parsed.error);
+          return;
+        }
+        setRealBackboneData({
+          source: parsed.data.source,
+          sourceMode: parsed.data.sourceMode,
+          residueCount: parsed.data.residueCount,
+          caPoints: parsed.data.caPoints,
+        });
+        setShowRealBackbone(true);
+        const resLabel = parsed.data.resolutionAngstrom ? ` · ${parsed.data.resolutionAngstrom} Å` : '';
+        setCustomPdbStatus(
+          locale === 'en'
+            ? `Loaded local PDB "${file.name}" (${parsed.data.residueCount} Cα, chains ${parsed.data.chains.join('/')}${resLabel}).`
+            : `已解析本地晶体结构「${file.name}」（${parsed.data.residueCount} Cα，链 ${parsed.data.chains.join('/')}${resLabel}）。`
+        );
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleExport3dPng = () => {
+    const dataUrl = sceneApiRef.current?.capturePng?.();
+    if (!dataUrl) {
+      setExportNotice(locale === 'en' ? '3D canvas not ready for PNG export.' : '3D 画布暂未就绪，请稍后重试。');
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `${currentRun.target.symbol}_${dockingResult?.moleculeId ?? 'pose'}_3d_pocket.png`;
+    a.click();
+    setExportNotice(
+      locale === 'en' ? '3D pocket snapshot exported (.png)' : '已导出高清 3D 对接口袋快照 (.png)'
+    );
+    setTimeout(() => setExportNotice(null), 2600);
+  };
+
+  // Fetch real RCSB PDB / AlphaFold DB C-alpha backbone coordinates for the active target
+  useEffect(() => {
+    let cancelled = false;
+    const params = new URLSearchParams();
+    if (currentRun.target.pdbId) params.set('pdbId', currentRun.target.pdbId);
+    if (currentRun.target.uniprotId) params.set('uniprotId', currentRun.target.uniprotId);
+    if (currentRun.target.symbol) params.set('symbol', currentRun.target.symbol);
+
+    fetch(`/api/external/pdb-backbone?${params.toString()}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !Array.isArray(data.caPoints)) return;
+        setRealBackboneData({
+          source: String(data.source ?? currentRun.target.pdbId),
+          sourceMode: String(data.sourceMode ?? 'fallback_trace'),
+          residueCount: Number(data.residueCount ?? data.caPoints.length),
+          caPoints: data.caPoints,
+        });
+      })
+      .catch(() => {
+        // Keep synthetic pocket ribbons active cleanly
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentRun.target.pdbId, currentRun.target.uniprotId, currentRun.target.symbol]);
 
   const effectiveEval = useMemo(() => {
     return (
@@ -323,10 +604,52 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     return currentRun.evaluations.find((e) => e.moleculeId === overlayMolId) ?? null;
   }, [currentRun.evaluations, overlayMolId, effectiveEval?.moleculeId]);
 
+  const secondOverlayEval = useMemo(() => {
+    if (
+      !secondOverlayMolId ||
+      secondOverlayMolId === effectiveEval?.moleculeId ||
+      secondOverlayMolId === overlayMolId
+    ) {
+      return null;
+    }
+    return currentRun.evaluations.find((e) => e.moleculeId === secondOverlayMolId) ?? null;
+  }, [currentRun.evaluations, secondOverlayMolId, overlayMolId, effectiveEval?.moleculeId]);
+
   const overlayDockingResult: DockingSimulationResult | null = useMemo(() => {
     if (!overlayEval) return null;
     return runMolecularDocking(overlayEval, currentRun.target);
   }, [overlayEval, currentRun.target]);
+
+  const secondOverlayDockingResult: DockingSimulationResult | null = useMemo(() => {
+    if (!secondOverlayEval) return null;
+    return runMolecularDocking(secondOverlayEval, currentRun.target);
+  }, [secondOverlayEval, currentRun.target]);
+
+  const multiLigandCoPoseReport = useMemo(() => {
+    if (!effectiveEval) return null;
+    const peers = [overlayEval, secondOverlayEval].filter(
+      (item): item is NonNullable<typeof item> => item !== null
+    );
+    return analyzeMultiLigandCoPose(effectiveEval, peers, currentRun.target);
+  }, [effectiveEval, overlayEval, secondOverlayEval, currentRun.target]);
+
+  const handleToggleCoPosePeer = (molId: string) => {
+    if (molId === effectiveEval?.moleculeId) return;
+    if (overlayMolId === molId) {
+      setOverlayMolId(secondOverlayMolId);
+      setSecondOverlayMolId('');
+      return;
+    }
+    if (secondOverlayMolId === molId) {
+      setSecondOverlayMolId('');
+      return;
+    }
+    if (!overlayMolId) {
+      setOverlayMolId(molId);
+    } else {
+      setSecondOverlayMolId(molId);
+    }
+  };
 
   const pharmacophoreFeatures = useMemo(() => {
     if (!dockingResult) return [];
@@ -417,6 +740,7 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     camera: THREE.PerspectiveCamera;
     controls: OrbitControls;
     pocketGroup: THREE.Group;
+    realBackboneGroup: THREE.Group;
     residueGroup: THREE.Group;
     ligandGroup: THREE.Group;
     overlayGroup: THREE.Group;
@@ -424,6 +748,7 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     contactGroup: THREE.Group;
     requestRender: () => void;
     resetCamera: () => void;
+    capturePng: () => string | null;
     isSoftwareGl: boolean;
   } | null>(null);
 
@@ -509,6 +834,7 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     scene.add(grid);
 
     const pocketGroup = buildProteinPocketHelices();
+    const realBackboneGroup = new THREE.Group();
     const residueGroup = new THREE.Group();
     const ligandGroup = new THREE.Group();
     const overlayGroup = new THREE.Group();
@@ -516,6 +842,7 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     const contactGroup = new THREE.Group();
     scene.add(
       pocketGroup,
+      realBackboneGroup,
       residueGroup,
       ligandGroup,
       overlayGroup,
@@ -569,11 +896,22 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       requestRender();
     };
 
+    const capturePng = (): string | null => {
+      try {
+        controls.update();
+        renderer.render(scene, camera);
+        return renderer.domElement.toDataURL('image/png');
+      } catch {
+        return null;
+      }
+    };
+
     sceneApiRef.current = {
       scene,
       camera,
       controls,
       pocketGroup,
+      realBackboneGroup,
       residueGroup,
       ligandGroup,
       overlayGroup,
@@ -581,6 +919,7 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       contactGroup,
       requestRender,
       resetCamera,
+      capturePng,
       isSoftwareGl,
     };
 
@@ -593,6 +932,7 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       controls.removeEventListener('change', onControlChange);
       controls.dispose();
       disposeObjectTree(pocketGroup);
+      disposeObjectTree(realBackboneGroup);
       disposeObjectTree(residueGroup);
       disposeObjectTree(ligandGroup);
       disposeObjectTree(overlayGroup);
@@ -615,6 +955,7 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
 
     const {
       pocketGroup,
+      realBackboneGroup,
       residueGroup,
       ligandGroup,
       overlayGroup,
@@ -624,7 +965,14 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     } = api;
 
     // Clear previous dynamic meshes cleanly
-    for (const grp of [ligandGroup, overlayGroup, pharmacophoreGroup, residueGroup, contactGroup]) {
+    for (const grp of [
+      realBackboneGroup,
+      ligandGroup,
+      overlayGroup,
+      pharmacophoreGroup,
+      residueGroup,
+      contactGroup,
+    ]) {
       while (grp.children.length > 0) {
         const child = grp.children[0];
         grp.remove(child);
@@ -637,6 +985,28 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
     const mdBreath = activeMdFrame && activeMdFrame.frameIndex > 0 ? activeMdFrame.pocketBreathScale : 1;
     const pocketScale = (1 + explodeFactor * 0.28) * mdBreath;
     pocketGroup.scale.setScalar(pocketScale);
+    realBackboneGroup.visible = showPocket && showRealBackbone;
+    realBackboneGroup.scale.setScalar(pocketScale);
+
+    // Render real RCSB PDB / AlphaFold C-alpha ribbon trace when loaded
+    if (showPocket && showRealBackbone && realBackboneData && realBackboneData.caPoints.length >= 8) {
+      const vecs = realBackboneData.caPoints.map(
+        ([x, y, z]) => new THREE.Vector3(x, y, z)
+      );
+      const curve = new THREE.CatmullRomCurve3(vecs);
+      const tubularSegments = Math.min(260, Math.max(80, vecs.length * 2));
+      const tubeGeo = new THREE.TubeGeometry(curve, tubularSegments, 0.125, 10, false);
+      const ribbonMat = new THREE.MeshStandardMaterial({
+        color: colorMode === 'plddt' ? 0x38bdf8 : 0x2dd4bf,
+        emissive: 0x0f172a,
+        roughness: 0.36,
+        metalness: 0.14,
+        transparent: true,
+        opacity: 0.52,
+      });
+      const ribbonMesh = new THREE.Mesh(tubeGeo, ribbonMat);
+      realBackboneGroup.add(ribbonMesh);
+    }
 
     const primaryDomBand = alphaFoldProfile.domains[1]?.band ?? 'very_high';
     const secondaryDomBand = alphaFoldProfile.domains[2]?.band ?? 'confident';
@@ -753,6 +1123,11 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       alphaFoldProfile.residueConfidences.map((rc) => [rc.residueId, rc])
     );
 
+    const hasLiveAtomicPocketResidues = Boolean(
+      liveAtomicPocket && showRealBackbone && liveAtomicPocket.pocketResidues.length > 0
+    );
+
+    if (!hasLiveAtomicPocketResidues) {
     for (const res of dockingResult.residues) {
       const resPos = new THREE.Vector3(res.x, res.y, res.z).multiplyScalar(pocketScale);
       const outerStemPos = resPos.clone().multiplyScalar(1.24);
@@ -808,34 +1183,42 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
         }
       }
     }
+    }
 
-    // v1.17.0: Dual-Ligand 3D Ghost Overlay (translucent cyan conformer)
-    if (overlayDockingResult) {
-      const ovPose = overlayDockingResult.poses[0];
+    // v1.30.0: Multi-Ligand 3D Co-Pose Overlay (Overlay #1 Amber + Overlay #2 Emerald)
+    const renderCoPoseOverlay = (
+      ovDock: DockingSimulationResult,
+      atomColor: number,
+      emissiveColor: number,
+      bondColor: number,
+      offsetBias: number
+    ) => {
+      const ovPose = ovDock.poses[0];
       const ovOffset = ovPose ? new THREE.Vector3(...ovPose.offset) : new THREE.Vector3();
+      ovOffset.z += offsetBias;
       const ovQuat = ovPose
         ? new THREE.Quaternion().setFromEuler(new THREE.Euler(...ovPose.rotationEuler))
         : new THREE.Quaternion();
       const ovAtomMat = new THREE.MeshStandardMaterial({
-        color: 0x22d3ee,
-        emissive: 0x0891b2,
+        color: atomColor,
+        emissive: emissiveColor,
         emissiveIntensity: 0.35,
         roughness: 0.25,
-        metalness: 0.1,
+        metalness: 0.12,
         transparent: true,
-        opacity: 0.48,
+        opacity: 0.62,
         depthWrite: false,
       });
       const ovBondMat = new THREE.MeshStandardMaterial({
-        color: 0x67e8f9,
+        color: bondColor,
         roughness: 0.35,
         transparent: true,
-        opacity: 0.44,
+        opacity: 0.56,
         depthWrite: false,
       });
       const ovGeo = new THREE.SphereGeometry(0.24, 14, 12);
       const ovWorldPos = new Map<number, THREE.Vector3>();
-      for (const atom of overlayDockingResult.atoms3D) {
+      for (const atom of ovDock.atoms3D) {
         const pos = new THREE.Vector3(atom.x, atom.y, atom.z)
           .applyQuaternion(ovQuat)
           .add(ovOffset);
@@ -844,11 +1227,52 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
         mesh.position.copy(pos);
         overlayGroup.add(mesh);
       }
-      for (const bond of overlayDockingResult.bonds3D) {
+      for (const bond of ovDock.bonds3D) {
         const p1 = ovWorldPos.get(bond.from);
         const p2 = ovWorldPos.get(bond.to);
         if (!p1 || !p2) continue;
         overlayGroup.add(buildCylinderBetween(p1, p2, 0.055, ovBondMat));
+      }
+    };
+
+    if (overlayDockingResult || secondOverlayDockingResult) {
+      if (overlayDockingResult) {
+        renderCoPoseOverlay(overlayDockingResult, 0xf59e0b, 0xb45309, 0xfbbf24, 0.06);
+      }
+      if (secondOverlayDockingResult) {
+        renderCoPoseOverlay(secondOverlayDockingResult, 0x10b981, 0x047857, 0x34d399, -0.06);
+      }
+    } else if (uploadedSdfOverlay) {
+      const sdfAtomMat = new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0x78350f,
+        emissiveIntensity: 0.28,
+        roughness: 0.25,
+        metalness: 0.2,
+        transparent: true,
+        opacity: 0.88,
+      });
+      const sdfBondMat = new THREE.MeshStandardMaterial({
+        color: 0xfbbf24,
+        roughness: 0.3,
+        metalness: 0.15,
+        transparent: true,
+        opacity: 0.85,
+      });
+      const sdfPos = new Map<number, THREE.Vector3>();
+      for (const a of uploadedSdfOverlay.atoms) {
+        const p = new THREE.Vector3(a.x, a.y, a.z);
+        sdfPos.set(a.id, p);
+        const r = (ELEMENT_RADIUS[a.element.toUpperCase()] ?? 0.24) * 0.88;
+        const m = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 12), sdfAtomMat);
+        m.position.copy(p);
+        overlayGroup.add(m);
+      }
+      for (const b of uploadedSdfOverlay.bonds) {
+        const p1 = sdfPos.get(b.from);
+        const p2 = sdfPos.get(b.to);
+        if (!p1 || !p2) continue;
+        overlayGroup.add(buildCylinderBetween(p1, p2, 0.055, sdfBondMat));
       }
     }
 
@@ -886,20 +1310,92 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       }
     }
 
+    // v1.34.0: Real RCSB/AlphaFold 6Å Pocket Residues + Co-Crystal HETATM Ligand + Focused Residue Beacon
+    if (liveAtomicPocket && showRealBackbone) {
+      if (liveAtomicPocket.cocrystalAtoms.length > 0) {
+        const coMat = new THREE.MeshStandardMaterial({
+          color: 0x38bdf8,
+          emissive: 0x0284c7,
+          emissiveIntensity: 0.25,
+          roughness: 0.28,
+          transparent: true,
+          opacity: 0.78,
+        });
+        const coGeo = new THREE.SphereGeometry(0.18, 12, 10);
+        for (const a of liveAtomicPocket.cocrystalAtoms) {
+          const m = new THREE.Mesh(coGeo, coMat);
+          m.position.set(a.x, a.y, a.z);
+          overlayGroup.add(m);
+        }
+      }
+      if (liveAtomicPocket.pocketResidues.length > 0) {
+        const pkMat = new THREE.MeshStandardMaterial({
+          color: 0x2dd4bf,
+          emissive: 0x0f766e,
+          emissiveIntensity: 0.2,
+          roughness: 0.3,
+        });
+        const pkGeo = new THREE.SphereGeometry(0.16, 12, 10);
+        for (const r of liveAtomicPocket.pocketResidues.slice(0, 8)) {
+          const m = new THREE.Mesh(pkGeo, pkMat);
+          m.position.set(r.x, r.y, r.z);
+          residueGroup.add(m);
+          if (showLabels) {
+            const sp = makeResidueLabelSprite(`${r.label} (${r.distanceToLigandAngstrom}Å)`, 0x2dd4bf);
+            sp.position.set(r.x, r.y + 0.45, r.z);
+            residueGroup.add(sp);
+          }
+        }
+      }
+    }
+
+    if (focusedResidue) {
+      const [fx, fy, fz] = focusedResidue.targetPos;
+      const focusRingGeo = new THREE.TorusGeometry(0.62, 0.055, 12, 32);
+      const focusRingMat = new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.75,
+        roughness: 0.2,
+      });
+      const focusRing = new THREE.Mesh(focusRingGeo, focusRingMat);
+      focusRing.position.set(fx, fy, fz);
+      residueGroup.add(focusRing);
+
+      const beaconLineGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(fx, fy, fz),
+      ]);
+      const beaconLineMat = new THREE.LineDashedMaterial({
+        color: 0xf59e0b,
+        dashSize: 0.18,
+        gapSize: 0.12,
+      });
+      const beaconLine = new THREE.Line(beaconLineGeo, beaconLineMat);
+      beaconLine.computeLineDistances();
+      contactGroup.add(beaconLine);
+    }
+
     requestRender();
   }, [
     dockingResult,
     overlayDockingResult,
+    secondOverlayDockingResult,
     pharmacophoreFeatures,
     showPharmacophore,
     activePose,
     alphaFoldProfile,
     colorMode,
     showPocket,
+    showRealBackbone,
+    realBackboneData,
+    liveAtomicPocket,
+    focusedResidue,
     showContacts,
     showLabels,
     explodeFactor,
     activeMdFrame,
+    uploadedSdfOverlay,
   ]);
 
   if (!dockingResult || !activePose) {
@@ -909,8 +1405,8 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-slate-200 pb-5">
-        <div className="space-y-1.5 max-w-3xl">
+      <div className="flex flex-col gap-4 border-b border-slate-200 pb-5">
+        <div className="space-y-1.5 max-w-4xl">
           <p className="text-xs font-medium text-slate-500">
             {d.kickerPrefix}{' '}
             <span className="font-mono text-slate-800">
@@ -924,7 +1420,7 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
           <p className="text-sm text-slate-600 leading-relaxed">{d.subtitle}</p>
         </div>
 
-        <div className="flex flex-wrap items-end gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-end gap-2.5">
           <div className="space-y-1">
             <label htmlFor="docking-mol-select" className="block text-[11px] text-slate-500">
               {d.selectCandidate}
@@ -1052,10 +1548,138 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
       </div>
 
       {exportNotice && (
-        <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-3.5 py-2">
+        <div
+          data-testid="docking-export-notice"
+          className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-3.5 py-2"
+        >
           ✓ {exportNotice}
         </div>
       )}
+
+      {/* v1.28.0: Live RCSB PDB Fetch, Local .pdb/.sdf Upload & High-Res PNG Snapshot Bar */}
+      <div
+        data-testid="pdb-custom-loader-bar"
+        className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 mr-1">
+            <Database className="w-3.5 h-3.5 text-blue-700" />
+            <span>{locale === 'en' ? 'Custom Structure & Overlay:' : '实时 PDB 拉取 / 本地结构加载：'}</span>
+          </div>
+          <input
+            type="text"
+            maxLength={4}
+            data-testid="custom-pdb-input"
+            aria-label={locale === 'en' ? 'RCSB PDB ID' : 'RCSB PDB 编号'}
+            value={customPdbInput}
+            onChange={(e) => setCustomPdbInput(e.target.value.toUpperCase())}
+            placeholder="4IXC"
+            className="w-20 h-8 px-2.5 text-xs font-mono uppercase bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600"
+          />
+          <button
+            type="button"
+            data-testid="custom-pdb-fetch-btn"
+            disabled={customPdbLoading}
+            onClick={handleFetchCustomPdb}
+            className="h-8 px-3 rounded-md bg-blue-700 hover:bg-blue-800 disabled:bg-slate-400 text-xs font-semibold text-white cursor-pointer"
+          >
+            {customPdbLoading
+              ? locale === 'en'
+                ? 'Fetching...'
+                : '拉取中...'
+              : locale === 'en'
+              ? 'Fetch RCSB PDB'
+              : '实时拉取 PDB'}
+          </button>
+          <input
+            ref={structureFileInputRef}
+            type="file"
+            accept=".pdb,.ent,.sdf,.mol"
+            data-testid="pdb-sdf-file-input"
+            onChange={handleUploadStructureFile}
+            className="hidden"
+          />
+          <button
+            type="button"
+            data-testid="upload-pdb-sdf-btn"
+            onClick={() => structureFileInputRef.current?.click()}
+            className="h-8 px-3 rounded-md bg-white hover:bg-slate-100 border border-slate-300 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5 text-slate-500" />
+            <span>{locale === 'en' ? 'Upload .pdb / .sdf' : '上传本地 .pdb / .sdf'}</span>
+          </button>
+          {uploadedSdfOverlay && (
+            <button
+              type="button"
+              onClick={() => setUploadedSdfOverlay(null)}
+              className="h-8 px-2.5 rounded-md bg-amber-50 border border-amber-200 text-xs font-medium text-amber-800 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>SDF: {uploadedSdfOverlay.name.slice(0, 14)}</span>
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {realBackboneData && (
+            <span
+              data-testid="loaded-pdb-badge"
+              className="text-[11px] font-mono px-2 py-1 rounded bg-white border border-slate-200 text-slate-700"
+            >
+              {realBackboneData.source} · {realBackboneData.residueCount} Cα
+            </span>
+          )}
+          <button
+            type="button"
+            data-testid="export-3d-png-btn"
+            onClick={handleExport3dPng}
+            className="h-8 px-3 rounded-md bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            <span>{locale === 'en' ? 'Export 3D PNG' : '导出高清 3D PNG'}</span>
+          </button>
+        </div>
+      </div>
+
+      <div ref={viewportAnchorRef} className="space-y-2">
+        {customPdbStatus && (
+          <div
+            data-testid="custom-pdb-status"
+            className="text-xs text-blue-900 bg-blue-50 border border-blue-200 rounded-md px-3.5 py-2"
+          >
+            ✓ {customPdbStatus}
+          </div>
+        )}
+        {focusedResidue && (
+          <div
+            data-testid="docking-focused-residue-hud"
+            className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 bg-amber-50 border border-amber-300 rounded-md px-3.5 py-2"
+          >
+            <span>
+              <strong className="font-mono">{focusedResidue.label}</strong> ·{' '}
+              {focusedResidue.interactionType} ({focusedResidue.distanceAngstrom} Å) —{' '}
+              {locale === 'en'
+                ? '3D camera locked & highlighted with amber focus beacon'
+                : '3D 镜头已聚焦并点亮残基高亮光环与距离虚线'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setFocusedResidue(null);
+                sceneApiRef.current?.resetCamera();
+              }}
+              className="px-2 py-0.5 rounded border border-amber-300 bg-white hover:bg-amber-100 text-[11px] font-semibold text-amber-900 cursor-pointer"
+            >
+              {locale === 'en' ? 'Reset View' : '重置视角'}
+            </button>
+          </div>
+        )}
+        {customPdbError && (
+          <div className="text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-md px-3.5 py-2">
+            ⚠ {customPdbError}
+          </div>
+        )}
+      </div>
 
       {/* Quantitative Docking KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
@@ -1103,9 +1727,19 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
         {/* Top-left subtle legend */}
         <div className="absolute top-3 left-3 z-10 flex flex-col gap-1.5 pointer-events-none">
           <div className="flex flex-wrap items-center gap-3 px-3 py-1.5 rounded bg-slate-950/90 border border-slate-800 text-[11px] font-mono text-slate-200">
-            <span>
-              {locTarget.symbol} · PDB {locTarget.pdbId}
+            <span data-testid="docking-viewport-hud-title">
+              {liveAtomicPocket && showRealBackbone
+                ? `${liveAtomicPocket.targetSymbol} · ${liveAtomicPocket.source}`
+                : `${locTarget.symbol} · PDB ${locTarget.pdbId}`}
             </span>
+            {realBackboneData && showRealBackbone && (
+              <span
+                data-testid="docking-real-backbone-badge"
+                className="px-1.5 py-0.5 rounded bg-teal-500/20 border border-teal-400/40 text-teal-200 text-[10px]"
+              >
+                Cα {realBackboneData.source} ({realBackboneData.residueCount} aa)
+              </span>
+            )}
             {colorMode === 'plddt' ? (
               <>
                 <span className="inline-flex items-center gap-1">
@@ -1279,6 +1913,16 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
                   />
                   <span>{v117Dock.pharmacophoreToggle}</span>
                 </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-teal-200">
+                  <input
+                    type="checkbox"
+                    data-testid="docking-real-backbone-toggle"
+                    checked={showRealBackbone}
+                    onChange={(e) => setShowRealBackbone(e.target.checked)}
+                    className="rounded border-slate-600"
+                  />
+                  <span>{locale === 'en' ? 'Real Cα Ribbon' : '真实 PDB/AF 骨架'}</span>
+                </label>
 
                 <label className="inline-flex items-center gap-2">
                   <span className="text-slate-400">{d.explodeLabel}</span>
@@ -1307,6 +1951,263 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
           )}
         </div>
       </section>
+
+      {/* v1.30.0: Multi-Ligand 3D Co-Pose Superimposition & Pharmacophore Alignment */}
+      {multiLigandCoPoseReport && (
+        <section
+          data-testid="copose-pharmacophore-panel"
+          className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Layers className="w-4 h-4 text-sky-700 shrink-0" />
+                <h2 className="text-sm font-bold text-slate-900">
+                  {locale === 'en'
+                    ? 'Multi-Ligand 3D Co-Pose & Pharmacophore Alignment'
+                    : '同口袋多配体 3D 实时叠加与药效团特征对齐'}
+                </h2>
+                <span className="px-2 py-0.5 text-[10px] font-mono font-semibold bg-sky-50 text-sky-800 border border-sky-200 rounded">
+                  {multiLigandCoPoseReport.ligands.length}/3 {locale === 'en' ? 'Ligands' : '配体叠加'}
+                </span>
+                <span className="px-2 py-0.5 text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded">
+                  {locale === 'en' ? 'Pharmacophore Overlap' : '药效团重叠度'}{' '}
+                  {multiLigandCoPoseReport.meanPharmacophoreOverlapPct}%
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {locale === 'en'
+                  ? multiLigandCoPoseReport.summaryEn
+                  : multiLigandCoPoseReport.summaryZh}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="copose-toggle-pharmacophore-btn"
+                onClick={() => setShowPharmacophore((prev) => !prev)}
+                className={`h-8 px-3 text-xs font-semibold rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                  showPharmacophore
+                    ? 'bg-cyan-700 text-white border-cyan-700'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                {showPharmacophore
+                  ? locale === 'en'
+                    ? '3D Pharmacophore Spheres: ON'
+                    : '3D 药效团球已开启'
+                  : locale === 'en'
+                    ? 'Show 3D Pharmacophore Spheres'
+                    : '在 3D 口袋中点亮药效团球'}
+              </button>
+              {(overlayMolId || secondOverlayMolId) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOverlayMolId('');
+                    setSecondOverlayMolId('');
+                  }}
+                  className="h-8 px-2.5 text-xs font-medium text-slate-600 bg-white hover:bg-slate-50 border border-slate-300 rounded-md cursor-pointer whitespace-nowrap"
+                >
+                  {locale === 'en' ? 'Clear Overlays' : '清空叠加'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Interactive Candidate Pool Selector (toggle up to 2 peer ligands onto primary pocket) */}
+          <div
+            data-testid="copose-selector-bar"
+            className="flex flex-wrap items-center gap-2 p-3 rounded-lg bg-slate-50 border border-slate-200"
+          >
+            <span className="text-[11px] font-semibold text-slate-600 mr-1">
+              {locale === 'en' ? 'Superimpose Peers (max +2):' : '选择叠加配体（最多 +2 个）：'}
+            </span>
+            {currentRun.evaluations.slice(0, 8).map((ev) => {
+              const isPrimary = ev.moleculeId === effectiveEval?.moleculeId;
+              const isOverlay1 = ev.moleculeId === overlayMolId;
+              const isOverlay2 = ev.moleculeId === secondOverlayMolId;
+              const localized = localizeCandidateName(ev.moleculeId, ev.name, locale);
+              return (
+                <button
+                  key={ev.moleculeId}
+                  type="button"
+                  data-testid={`copose-peer-btn-${ev.moleculeId}`}
+                  disabled={isPrimary}
+                  onClick={() => handleToggleCoPosePeer(ev.moleculeId)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                    isPrimary
+                      ? 'bg-sky-700 text-white border-sky-700 cursor-default'
+                      : isOverlay1
+                        ? 'bg-amber-100 text-amber-900 border-amber-400 cursor-pointer font-semibold'
+                        : isOverlay2
+                          ? 'bg-emerald-100 text-emerald-900 border-emerald-400 cursor-pointer font-semibold'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100 cursor-pointer'
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: isPrimary
+                        ? '#38bdf8'
+                        : isOverlay1
+                          ? '#d97706'
+                          : isOverlay2
+                            ? '#059669'
+                            : '#cbd5e1',
+                    }}
+                  />
+                  <span>{localized}</span>
+                  {isPrimary && (
+                    <span className="text-[10px] opacity-85">
+                      ({locale === 'en' ? 'Primary' : '主配体'})
+                    </span>
+                  )}
+                  {isOverlay1 && <span className="text-[10px] font-mono">#2</span>}
+                  {isOverlay2 && <span className="text-[10px] font-mono">#3</span>}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Consensus vs Divergent Pocket Residues */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div className="p-3 rounded-lg bg-emerald-50/60 border border-emerald-200/80">
+              <div className="font-semibold text-emerald-900 mb-1.5">
+                {locale === 'en'
+                  ? `Consensus Anchor Residues (${multiLigandCoPoseReport.consensusResidues.length})`
+                  : `共享核心锚定残基 (${multiLigandCoPoseReport.consensusResidues.length})`}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {multiLigandCoPoseReport.consensusResidues.length > 0 ? (
+                  multiLigandCoPoseReport.consensusResidues.map((res) => (
+                    <span
+                      key={res}
+                      className="px-2 py-0.5 text-[11px] font-mono bg-white text-emerald-900 border border-emerald-200 rounded"
+                    >
+                      {res}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-slate-500">
+                    {locale === 'en' ? 'None' : '暂无共享残基'}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-amber-50/60 border border-amber-200/80">
+              <div className="font-semibold text-amber-900 mb-1.5">
+                {locale === 'en'
+                  ? `Divergent Sub-Pocket Contacts (${multiLigandCoPoseReport.divergentResidues.length})`
+                  : `差异化亚口袋接触残基 (${multiLigandCoPoseReport.divergentResidues.length})`}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {multiLigandCoPoseReport.divergentResidues.length > 0 ? (
+                  multiLigandCoPoseReport.divergentResidues.map((res) => (
+                    <span
+                      key={res}
+                      className="px-2 py-0.5 text-[11px] font-mono bg-white text-amber-900 border border-amber-200 rounded"
+                    >
+                      {res}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-slate-500">
+                    {locale === 'en'
+                      ? 'All compared ligands occupy identical anchor residues'
+                      : '所选配体占据完全一致的核心锚定残基'}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Pharmacophore Alignment Matrix Table */}
+          <div className="overflow-x-auto border border-slate-200 rounded-lg">
+            <table className="w-full min-w-[740px] text-xs text-left">
+              <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th className="py-2 px-3 font-semibold">{locale === 'en' ? 'Ligand' : '配体'}</th>
+                  <th className="py-2 px-2.5 font-semibold">Vina ΔG / ΔΔG</th>
+                  <th className="py-2 px-2.5 font-semibold">HBD / HBA</th>
+                  <th className="py-2 px-2.5 font-semibold">{locale === 'en' ? 'Arom / Hyd' : '芳环 / 疏水'}</th>
+                  <th className="py-2 px-2.5 font-semibold">{locale === 'en' ? 'Span (Å)' : '药效团跨度'}</th>
+                  <th className="py-2 px-2.5 font-semibold">{locale === 'en' ? '3D Match / RMSD' : '药效团重叠 / RMSD'}</th>
+                  <th className="py-2 px-3 font-semibold">{locale === 'en' ? 'Steric Alignment' : '空间位阻判定'}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {multiLigandCoPoseReport.ligands.map((lig) => (
+                  <tr key={lig.moleculeId} className="hover:bg-slate-50/70">
+                    <td className="py-2 px-3 font-semibold text-slate-900">
+                      <div className="inline-flex items-center gap-2">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: lig.colorHex }}
+                        />
+                        <span>{localizeCandidateName(lig.moleculeId, lig.moleculeName, locale)}</span>
+                      </div>
+                    </td>
+                    <td className="py-2 px-2.5 font-mono text-slate-800">
+                      {lig.affinityKcalMol.toFixed(2)}
+                      {lig.role !== 'PRIMARY' && (
+                        <span
+                          className={`ml-1.5 text-[11px] font-semibold ${
+                            lig.deltaDeltaGKcal <= 0 ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
+                          ({lig.deltaDeltaGKcal > 0 ? '+' : ''}
+                          {lig.deltaDeltaGKcal.toFixed(2)})
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-2.5 font-mono text-slate-700">
+                      {lig.hbdCount} / {lig.hbaCount}
+                    </td>
+                    <td className="py-2 px-2.5 font-mono text-slate-700">
+                      {lig.aromaticCount} / {lig.hydrophobicCount}
+                    </td>
+                    <td className="py-2 px-2.5 font-mono text-slate-700">
+                      {lig.featureSpanAngstrom.toFixed(2)} Å
+                    </td>
+                    <td className="py-2 px-2.5 font-mono text-slate-800">
+                      {lig.overlayMetrics
+                        ? `${lig.overlayMetrics.pharmacophoreMatchPct}% · ${lig.overlayMetrics.alignedRmsdAngstrom.toFixed(2)} Å`
+                        : locale === 'en'
+                          ? 'Reference (100%)'
+                          : '主参考 (100%)'}
+                    </td>
+                    <td className="py-2 px-3">
+                      <span
+                        className={`px-2 py-0.5 text-[10px] font-mono font-semibold rounded border ${
+                          lig.stericClashStatus === 'CLEAN'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : lig.stericClashStatus === 'MILD_OVERLAP'
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-rose-50 text-rose-800 border-rose-200'
+                        }`}
+                      >
+                        {lig.stericClashStatus === 'CLEAN'
+                          ? locale === 'en'
+                            ? 'ALIGNED'
+                            : '构象吻合'
+                          : lig.stericClashStatus === 'MILD_OVERLAP'
+                            ? locale === 'en'
+                              ? 'SUB-POCKET SHIFT'
+                              : '亚口袋偏移'
+                            : locale === 'en'
+                              ? 'STERIC CLASH'
+                              : '位阻偏离'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* v1.18.0: 100 ns Molecular Dynamics (MD) Stability & 3D Trajectory Playback Card */}
       {mdResult && activeMdFrame && (
@@ -1796,6 +2697,23 @@ export const MolecularDocking3DView: React.FC<MolecularDocking3DViewProps> = ({
           </div>
         </section>
       )}
+
+      {/* v1.33.0 / v1.34.0: Arbitrary-Target Live 3D Structure Lookup (RCSB/AlphaFold), Atomic Viewport Injection & Pocket-Guided 3D Repair */}
+      <LiveStructurePocketRepairCard
+        defaultTargetSymbol={locTarget.symbol}
+        activeLigandName={
+          effectiveEval
+            ? localizeCandidateName(effectiveEval.moleculeId, effectiveEval.name, locale)
+            : dockingResult.moleculeName
+        }
+        activeLigandSmiles={effectiveEval?.smiles ?? currentRun.evaluations[0]?.smiles ?? ''}
+        baselineDockingKcal={dockingResult.bestAffinityKcalMol}
+        onAddCandidate={onAddCandidate}
+        onLoadLivePdbIntoViewport={handleLoadLiveAtomicPdb}
+        onFocusResidue={handleFocusResidueDiagnostic}
+        focusedResidueId={focusedResidue?.id ?? null}
+        locale={locale}
+      />
 
       {/* 2D Protein-Ligand Interaction Diagram (PoseView Style + Vector SVG Export) */}
       <InteractionDiagram2DCard

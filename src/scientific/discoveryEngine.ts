@@ -52,12 +52,29 @@ export interface DiscoveredTargetCandidate {
   sourceEvidence: string;
 }
 
+export type GenerationSourceMode =
+  | 'gemini-live'
+  | 'template-fallback'
+  | 'deterministic-rescore';
+
+export type DryLabRankingMode = 'balanced_mpo' | 'safety_first';
+
+export interface SafetyStarRating {
+  stars: number; // 1-5
+  alertCount: number; // 8 - cleanTargetsCount (MODERATE + HIGH)
+  highRiskCount: number;
+  highAlertWarning: boolean; // alertCount >= 4 || highRiskCount >= 2
+  label: string;
+}
+
 export interface DeNovoCandidateInput {
   name: string;
   smiles: string;
   designRationale: string;
   mechanismHypothesis: string;
   scaffoldClass: string;
+  isFallbackTemplate?: boolean;
+  generationSource?: GenerationSourceMode;
 }
 
 export interface PatentNoveltyResult {
@@ -76,6 +93,8 @@ export interface DeNovoValidatedCandidate extends DeNovoCandidateInput {
   saScore: number;
   painsAlertsCount: number;
   novelty: PatentNoveltyResult;
+  isFallbackTemplate: boolean;
+  generationSource: GenerationSourceMode;
 }
 
 export interface OffTargetHit {
@@ -146,6 +165,9 @@ export interface DryLabCandidateSummary {
   designRationale: string;
   mechanismHypothesis: string;
   scaffoldClass: string;
+  isFallbackTemplate?: boolean;
+  generationSource?: GenerationSourceMode;
+  safetyStarRating?: SafetyStarRating;
 }
 
 export interface ExecutiveDryLabDossier {
@@ -158,6 +180,8 @@ export interface ExecutiveDryLabDossier {
   keyRisks: string[];
   recommendedWetLabAssays: string[];
   completedAtIso: string;
+  hasFallbackTemplates?: boolean;
+  generationSource?: GenerationSourceMode;
 }
 
 interface ApprovedDrugReference {
@@ -265,6 +289,10 @@ export function validateDeNovoCandidates(
     const synth = computeSynthesisAndPains(trimmed);
     const novelty = computePatentNovelty(trimmed);
 
+    const isFallbackTemplate = Boolean(cand.isFallbackTemplate);
+    const generationSource: GenerationSourceMode =
+      cand.generationSource ?? (isFallbackTemplate ? 'template-fallback' : 'gemini-live');
+
     validated.push({
       name: (cand.name || `Novel-${validated.length + 1}`).slice(0, 80),
       smiles: trimmed,
@@ -279,10 +307,118 @@ export function validateDeNovoCandidates(
       saScore: synth?.saScore ?? 3.2,
       painsAlertsCount: synth?.painsAlerts.length ?? 0,
       novelty,
+      isFallbackTemplate,
+      generationSource,
     });
   }
 
   return validated;
+}
+
+export function computeSafetyStarRating(
+  offTarget: OffTargetSafetyPanelResult
+): SafetyStarRating {
+  const alertCount = Math.max(0, 8 - offTarget.cleanTargetsCount);
+  const highRiskCount = offTarget.highRiskCount;
+  let stars = 5;
+  if (alertCount >= 5 || highRiskCount >= 3) {
+    stars = 1;
+  } else if (alertCount >= 3 || highRiskCount >= 2) {
+    stars = 2;
+  } else if (alertCount === 2 || highRiskCount === 1) {
+    stars = 3;
+  } else if (alertCount === 1) {
+    stars = 4;
+  }
+  const highAlertWarning = alertCount >= 4 || highRiskCount >= 2;
+  const label =
+    stars >= 4
+      ? 'Clean SafetyScreen'
+      : stars === 3
+        ? 'Moderate Off-Target Watch'
+        : 'High Off-Target Alert';
+  return {
+    stars,
+    alertCount,
+    highRiskCount,
+    highAlertWarning,
+    label,
+  };
+}
+
+export function rankDryLabSummaries(
+  summaries: DryLabCandidateSummary[],
+  mode: DryLabRankingMode
+): DryLabCandidateSummary[] {
+  const scoreFor = (item: DryLabCandidateSummary): number => {
+    const rating = item.safetyStarRating ?? computeSafetyStarRating(item.offTarget);
+    const mpo = item.evaluation.compositeScore;
+    if (mode === 'safety_first') {
+      const cleanFraction = item.offTarget.cleanTargetsCount / 8;
+      const toxSafety = clamp(1 - item.evaluation.tox21.overallRiskScore, 0, 1);
+      return Number(
+        (mpo * 0.45 + cleanFraction * 45 + toxSafety * 10 - rating.highRiskCount * 7).toFixed(2)
+      );
+    }
+    // balanced_mpo: keep MPO primary while penalizing severe >=4/8 ALERT liabilities
+    const severePenalty = rating.alertCount >= 4 ? (rating.alertCount - 3) * 2.5 : 0;
+    const highRiskPenalty = rating.highRiskCount * 1.5;
+    return Number((mpo - severePenalty - highRiskPenalty).toFixed(2));
+  };
+
+  return [...summaries].sort((a, b) => {
+    const scoreA = scoreFor(a);
+    const scoreB = scoreFor(b);
+    if (Math.abs(scoreB - scoreA) > 1.5) {
+      return scoreB - scoreA;
+    }
+    // Tie-breaker: fewer off-target ALERTs first, then higher raw MPO
+    const alertA = (a.safetyStarRating ?? computeSafetyStarRating(a.offTarget)).alertCount;
+    const alertB = (b.safetyStarRating ?? computeSafetyStarRating(b.offTarget)).alertCount;
+    if (alertA !== alertB) return alertA - alertB;
+    return b.evaluation.compositeScore - a.evaluation.compositeScore;
+  });
+}
+
+export function buildDeterministicRescoreCandidates(
+  targetSymbol: string,
+  rawInput: string,
+  modality: DiscoveryModality
+): DeNovoValidatedCandidate[] {
+  const lines = rawInput
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('#'));
+
+  const parsedInputs: DeNovoCandidateInput[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const parts = line.split(/[,\t|]/).map((p) => p.trim()).filter(Boolean);
+    let name = `${targetSymbol.toUpperCase()}-Rescore-${i + 1}`;
+    let smiles = line;
+    if (parts.length >= 2) {
+      const firstValid = analyzeMolecule(parts[0]).success;
+      const secondValid = analyzeMolecule(parts[1]).success;
+      if (secondValid && !firstValid) {
+        name = parts[0];
+        smiles = parts[1];
+      } else if (firstValid) {
+        smiles = parts[0];
+        name = parts[1];
+      }
+    }
+    parsedInputs.push({
+      name,
+      smiles,
+      designRationale: `Deterministic dry-lab re-scoring on user-supplied SMILES for ${targetSymbol.toUpperCase()} (${modality}) without de novo template generation.`,
+      mechanismHypothesis: `Direct pocket docking, ADMET/SafetyScreen-8, and retrosynthesis profiling against ${targetSymbol.toUpperCase()}.`,
+      scaffoldClass: 'User-Supplied / Existing Series',
+      isFallbackTemplate: false,
+      generationSource: 'deterministic-rescore',
+    });
+  }
+
+  return validateDeNovoCandidates(parsedInputs);
 }
 
 export function computeOffTargetSafetyPanel(
@@ -697,6 +833,8 @@ export function runAutomatedDryLabAutopilot(
     );
     const tppRow = tppById.get(ev.moleculeId);
 
+    const safetyStarRating = computeSafetyStarRating(offTarget);
+
     return {
       evaluation: ev,
       novelty,
@@ -719,10 +857,14 @@ export function runAutomatedDryLabAutopilot(
       designRationale: meta?.designRationale ?? 'De novo pocket-guided design',
       mechanismHypothesis: meta?.mechanismHypothesis ?? 'Competitive active-site modulation',
       scaffoldClass: meta?.scaffoldClass ?? 'Novel Heterocycle',
+      isFallbackTemplate: meta?.isFallbackTemplate ?? false,
+      generationSource: meta?.generationSource ?? 'gemini-live',
+      safetyStarRating,
     };
   });
 
-  const lead = summaries[0];
+  const orderedSummaries = rankDryLabSummaries(summaries, 'balanced_mpo');
+  const lead = orderedSummaries[0];
   if (!lead) {
     throw new Error('At least one valid de novo candidate is required to run dry-lab autopilot.');
   }
@@ -878,16 +1020,27 @@ export function runAutomatedDryLabAutopilot(
     `SafetyScreen-8 counter-screen focusing on ${lead.offTarget.hits[0]?.targetCode ?? 'hERG'} & ${lead.offTarget.hits[1]?.targetCode ?? '5-HT2B'}`,
   ];
 
+  const hasFallbackTemplates = orderedSummaries.some((s) => s.isFallbackTemplate);
+  const generationSource: GenerationSourceMode = orderedSummaries.every(
+    (s) => s.generationSource === 'deterministic-rescore'
+  )
+    ? 'deterministic-rescore'
+    : hasFallbackTemplates
+      ? 'template-fallback'
+      : 'gemini-live';
+
   return {
     target,
     verdict,
     lead,
-    rankedCandidates: summaries,
+    rankedCandidates: orderedSummaries,
     autoOptimization,
     keyStrengths,
     keyRisks,
     recommendedWetLabAssays,
     completedAtIso: new Date().toISOString(),
+    hasFallbackTemplates,
+    generationSource,
   };
 }
 
@@ -1394,30 +1547,548 @@ export function buildFallbackTargetsForQuery(query: string): DiscoveredTargetCan
   return CURATED_DISEASE_PRESETS[0].targets;
 }
 
+const TARGET_SPECIFIC_FALLBACK_LIBRARY: Record<string, DeNovoCandidateInput[]> = {
+  RIPK1: [
+    {
+      name: 'WC-RIPK1-101 (Benzoxazepinone CNS)',
+      smiles: 'O=C1Nc2ccccc2OC(CC1NC(=O)c3cc(C(F)(F)F)nn3C)c4ccccc4',
+      designRationale:
+        'Type-III allosteric benzoxazepinone engages the RIPK1 DLG-out back pocket (Leu157/Met92) with neutral CNS-favorable TPSA.',
+      mechanismHypothesis: 'Locks RIPK1 kinase domain in inactive conformation to block necroptosis.',
+      scaffoldClass: 'Benzoxazepinone',
+    },
+    {
+      name: 'WC-RIPK1-102 (Isoxazole Dihydrobenzoxazepine)',
+      smiles: 'Cc1cc(C(=O)NC2Cc3ccc(F)cc3OCC2=O)no1',
+      designRationale:
+        'Compact methyl-isoxazole carboxamide reduces MW (<360 Da) and improves unbound brain Kp,uu while avoiding hERG basic amines.',
+      mechanismHypothesis: 'Selective RIPK1 allosteric pocket binder sparing RIPK3 and MLKL.',
+      scaffoldClass: 'Isoxazole-Benzoxazepinone',
+    },
+    {
+      name: 'WC-RIPK1-103 (Oxadiazole Indoline Amide)',
+      smiles: 'Fc1ccc(CC(=O)N2CCc3cc(c4nnc(C)o4)ccc32)cc1',
+      designRationale:
+        'Bioisosteric oxadiazole-indoline scaffold replaces lactam core for differentiated IP space and high passive BBB permeability.',
+      mechanismHypothesis: 'Allosteric hydrophobic back-pocket stabilizer inhibiting TNFα-driven necroptosis.',
+      scaffoldClass: 'Oxadiazole-Indoline',
+    },
+    {
+      name: 'WC-RIPK1-104 (Pyrazole-Fused Lactam)',
+      smiles: 'Cn1nc(C2CC2)cc1C(=O)NC3C(=O)Nc4cc(F)ccc4OC3',
+      designRationale:
+        'Cyclopropyl-pyrazole cap fills lipophilic sub-pocket with lowered CYP3A4 oxidation liability and balanced LogD7.4.',
+      mechanismHypothesis: 'Prevents RIPK1 autophosphorylation at Ser166 in microglial neuroinflammation.',
+      scaffoldClass: 'Cyclopropyl-Pyrazole Lactam',
+    },
+  ],
+  LRRK2: [
+    {
+      name: 'WC-LRRK2-201 (Indazole-Aminopyrimidine)',
+      smiles: 'COc1cc(Nc2nccc(n2)c3cn(C)c4ncccc34)ccc1N5CCOCC5',
+      designRationale:
+        'Type-I hinge-binding azaindole-pyrimidine modeled for the Ala1950/Met1947 LRRK2 cleft with CNS-tuned morpholine polarity.',
+      mechanismHypothesis: 'Inhibits wild-type and G2019S LRRK2 Rab10 hyperphosphorylation.',
+      scaffoldClass: 'Azaindole-Pyrimidine',
+    },
+    {
+      name: 'WC-LRRK2-202 (Pyrazolopyrimidine Morpholine)',
+      smiles: 'Cc1nn(C(C)C)c2nc(Nc3ccc(N4CCOCC4)nc3)ncc12',
+      designRationale:
+        'Isopropyl-pyrazolopyrimidine achieves compact MW and low P-gp efflux ratio for Parkinson CNS exposure.',
+      mechanismHypothesis: 'ATP-competitive LRRK2 inhibitor with selectivity over JAK2/TTK.',
+      scaffoldClass: 'Pyrazolopyrimidine',
+    },
+    {
+      name: 'WC-LRRK2-203 (Difluoro-Indazole Carboxamide)',
+      smiles: 'CC(C)n1ncc2c(Nc3cc(F)c(OC)c(F)c3)ncnc12',
+      designRationale:
+        'Difluoro-anisole hinge motif blocks para-hydroxylation soft spots while maintaining TPSA < 75 Å².',
+      mechanismHypothesis: 'Restores lysosomal autophagic flux in G2019S dopaminergic neurons.',
+      scaffoldClass: 'Fluoro-Indazole-Pyrimidine',
+    },
+    {
+      name: 'WC-LRRK2-204 (Oxetanyl-Pyrrolopyrimidine)',
+      smiles: 'Cc1ccc(Nc2ncnc3[nH]cc(C4COC4)c23)c(F)c1',
+      designRationale:
+        'Oxetane C-ring lowers lipophilicity and reduces phospholipidosis/lung-vacuolation risk profile.',
+      mechanismHypothesis: 'Brain-penetrant selective LRRK2 inhibitor with improved peripheral safety margin.',
+      scaffoldClass: 'Oxetanyl-Pyrrolopyrimidine',
+    },
+  ],
+  PKMYT1: [
+    {
+      name: 'WC-PKMYT1-301 (Atropisomeric Pyrrolopyrimidine)',
+      smiles: 'Cc1cc(C)c(c(O)c1)c2c(N)ncnc2c3cc(C)n[nH]3',
+      designRationale:
+        'Ortho-dimethylphenol atropisomer exploits the unique Thr187/Tyr121 PKMYT1 gatekeeper sub-pocket (sparing WEE1).',
+      mechanismHypothesis: 'Inhibits PKMYT1 Thr14 phosphorylation of CDK1 in CCNE1-amplified TNBC.',
+      scaffoldClass: 'Atropisomeric Pyrazolyl-Pyrimidine',
+    },
+    {
+      name: 'WC-PKMYT1-302 (Fluoro-Phenol Pyridopyrimidine)',
+      smiles: 'Cc1cc(F)c(O)c(c1)c2cnc3[nH]ccc3c2N',
+      designRationale:
+        'Meta-fluoro phenol tunes phenolic pKa and suppresses glucuronidation clearance while retaining hinge H-bond network.',
+      mechanismHypothesis: 'Synthetic lethal mitotic catastrophe trigger in CCNE1-high tumors.',
+      scaffoldClass: 'Pyrrolopyridine-Phenol',
+    },
+    {
+      name: 'WC-PKMYT1-303 (Imidazopyridazine Phenol)',
+      smiles: 'Cc1ccc(O)c(c1C)c2cnc3cc(C#N)nn3c2N',
+      designRationale:
+        'Cyano-imidazopyridazine core provides distinct IP space and crisp electronic balance for oral bioavailability.',
+      mechanismHypothesis: 'Selective PKMYT1 catalytic inhibitor with >50× margin over WEE1.',
+      scaffoldClass: 'Imidazopyridazine',
+    },
+    {
+      name: 'WC-PKMYT1-304 (Triazolopyridine Carboxamide)',
+      smiles: 'COc1cc(C)c(c(O)c1)c2c(N)nc3nnc(C)n3c2',
+      designRationale:
+        'Methoxy-substituted phenol reduces cLogP and eliminates basic-amine hERG alerts.',
+      mechanismHypothesis: 'Unscheduled CDK1 activation selective to replication-stressed cells.',
+      scaffoldClass: 'Triazolopyrimidine',
+    },
+  ],
+  ATR: [
+    {
+      name: 'WC-ATR-401 (Morpholino-Sulfoximine Pyrimidine)',
+      smiles: 'CS(=O)(=O)c1ccc(cc1)c2cc(N3CCOCC3)nc(n2)c4c[nH]nc4C',
+      designRationale:
+        'Classic morpholine-hinge + methylsulfone aryl motif targets ATR Val2380/Asp2475 with selectivity over ATM/DNA-PK.',
+      mechanismHypothesis: 'Blocks ATR-CHK1 replication fork stabilization in BRCA1/2-deficient TNBC.',
+      scaffoldClass: 'Morpholino-Pyrimidine Sulfone',
+    },
+    {
+      name: 'WC-ATR-402 (Methyl-Morpholino Naphthyridine)',
+      smiles: 'CC1COCCN1c2cc(c3cn[nH]c3)nc(n2)c4ccc(S(C)(=O)=O)cc4F',
+      designRationale:
+        '3-Methylmorpholine stereo-vector clashes with PI3Kα/mTOR selectivity pocket while preserving ATR affinity.',
+      mechanismHypothesis: 'ATP-competitive ATR inhibitor inducing double-strand breaks in S-phase.',
+      scaffoldClass: 'Methylmorpholino-Pyrimidine',
+    },
+    {
+      name: 'WC-ATR-403 (Aminopyrazine Isoxazole)',
+      smiles: 'Nc1nc(c2ccc(S(C)(=O)=O)cc2)cnc1C(=O)Nc3cc(C)on3',
+      designRationale:
+        'Aminopyrazine-isoxazole scaffold lowers MW and removes basic centers to achieve clean SafetyScreen-8 profile.',
+      mechanismHypothesis: 'Synergizes with PARP inhibitors and platinum DNA-damaging agents.',
+      scaffoldClass: 'Aminopyrazine Carboxamide',
+    },
+    {
+      name: 'WC-ATR-404 (Pyrrolopyrimidine Sulfonamide)',
+      smiles: 'CC1COCCN1c2ncnc3[nH]cc(c4ccc(S(N)(=O)=O)cc4)c23',
+      designRationale:
+        'Primary sulfonamide boosts aqueous solubility (LogS > -3.8) and minimizes CYP3A4 TDI risk.',
+      mechanismHypothesis: 'Selective ATR kinase inhibition driving replication catastrophe.',
+      scaffoldClass: 'Morpholino-Pyrrolopyrimidine',
+    },
+  ],
+  PRMT5: [
+    {
+      name: 'WC-PRMT5-501 (MTA-Cooperative Quinolinone)',
+      smiles: 'Nc1nc2ccc(F)cc2c(=O)n1Cc3ccc(N4CCOCC4)nc3',
+      designRationale:
+        '2-Aminoquinolinone forms dual H-bonds with Glu435/Glu444 in the MTA-bound PRMT5 substrate groove (sparing MTAP-WT cells).',
+      mechanismHypothesis: 'MTA-cooperative PRMT5 inhibition selectively lethal in MTAP-deleted tumors.',
+      scaffoldClass: 'Aminoquinolinone',
+    },
+    {
+      name: 'WC-PRMT5-502 (Phthalazinone Aminopyridine)',
+      smiles: 'Nc1ncc(Cc2ccc3c(c2)c(=O)[nH]nc3C)cc1F',
+      designRationale:
+        'Phthalazinone core stabilizes pi-stacking against MTA adenine ring while minimizing basicity and hERG risk.',
+      mechanismHypothesis: 'Traps PRMT5·MTA complex to shut down SDMA splicing marks in MTAP-null cells.',
+      scaffoldClass: 'Phthalazinone-Aminopyridine',
+    },
+    {
+      name: 'WC-PRMT5-503 (Tetrahydroisoquinoline Amide)',
+      smiles: 'COc1ccc(C(=O)N2CCc3cc(NC(=O)C4CC4)ccc3C2)cc1F',
+      designRationale:
+        'Cyclopropyl-amide tetrahydroisoquinoline provides high sp3 character (Fsp3 > 0.35) and favorable oral exposure.',
+      mechanismHypothesis: 'Selective substrate-competitive PRMT5 inhibitor sparing hematopoiesis.',
+      scaffoldClass: 'Tetrahydroisoquinoline',
+    },
+    {
+      name: 'WC-PRMT5-504 (Imidazopyridine Carboxamide)',
+      smiles: 'Nc1nc2cc(F)ccc2n1Cc3ccc(C(=O)N(C)C)cc3',
+      designRationale:
+        'Compact dimethylbenzamide cap maintains optimal TPSA (~78 Å²) and practical 4-step synthesis.',
+      mechanismHypothesis: 'MTA-dependent PRMT5 blockade in MTAP-homozygously deleted solid tumors.',
+      scaffoldClass: 'Aminobenzimidazole',
+    },
+  ],
+  LPAR1: [
+    {
+      name: 'WC-LPAR1-601 (Carbamoyl-Isoxazole Cyclohexyl Acid)',
+      smiles: 'CC(OC(=O)Nc1c(C)onc1c2ccc(F)cc2)c3ccc(CC(=O)O)cc3',
+      designRationale:
+        'Anionic phenylacetic headgroup anchors to LPAR1 Arg124/Lys294 while fluoro-isoxazole carbamate locks antagonist state.',
+      mechanismHypothesis: 'Blocks LPA-driven fibroblast chemotaxis and alveolar epithelial apoptosis in IPF.',
+      scaffoldClass: 'Isoxazole-Carbamate Acid',
+    },
+    {
+      name: 'WC-LPAR1-602 (Triazole-Biphenyl Carboxylic Acid)',
+      smiles: 'Cc1nc(c2ccc(F)cc2)n(n1)c3ccc(CC(=O)O)cc3OC',
+      designRationale:
+        'Replaces metabolically labile carbamate with 1,2,4-triazole bioisostere to cut biliary acyl-glucuronide risk.',
+      mechanismHypothesis: 'Selective LPAR1 GPCR antagonist sparing LPAR2/3.',
+      scaffoldClass: 'Triazole-Phenylacetic Acid',
+    },
+    {
+      name: 'WC-LPAR1-603 (Pyrazole-Cyclopropyl Acid)',
+      smiles: 'Cn1nc(c2ccc(Cl)cc2)cc1C(=O)Nc3ccc(C4(CC4)C(=O)O)cc3',
+      designRationale:
+        'Gem-cyclopropyl carboxylic acid increases steric hindrance against UGT acyl-glucuronidation.',
+      mechanismHypothesis: 'Reduces collagen deposition and FVC decline in pulmonary fibrosis.',
+      scaffoldClass: 'Pyrazole-Cyclopropyl Acid',
+    },
+    {
+      name: 'WC-LPAR1-604 (Pyridine-Oxadiazole Acid)',
+      smiles: 'COc1ccc(c2nnc(c3ccc(C(=O)O)nc3)o2)cc1F',
+      designRationale:
+        'Pyridyl-oxadiazole core improves solubility and lowers LogD7.4 into optimal oral anti-fibrotic window.',
+      mechanismHypothesis: 'Potent non-chiral LPAR1 antagonist with low DDI risk.',
+      scaffoldClass: 'Pyridyl-Oxadiazole Acid',
+    },
+  ],
+  PDE4B: [
+    {
+      name: 'WC-PDE4B-701 (Pteridinone-Piperidine Sulfone)',
+      smiles: 'CS(=O)(=O)N1CCC(CC1)n2c(=O)n(C)c3nc(c4ccc(Cl)cc4)cnc32',
+      designRationale:
+        'Exploits PDE4B CR3 C-terminal helix conformational selectivity over PDE4D to avoid emesis/nausea.',
+      mechanismHypothesis: 'Selective PDE4B inhibition elevates cAMP to suppress myofibroblast activation.',
+      scaffoldClass: 'Pteridinone-Sulfonamide',
+    },
+    {
+      name: 'WC-PDE4B-702 (Pyridopyrimidinone Difluoromethoxy)',
+      smiles: 'FC(F)Oc1ccc(cc1OC2CCCC2)c3cnc4c(c3)c(=O)[nH]cn4',
+      designRationale:
+        'Classic difluoromethoxy-cyclopentyl Q-clamp anchors Gln443 while pyridopyrimidinone tail engages PDE4B selectivity cap.',
+      mechanismHypothesis: 'Dual anti-inflammatory and anti-fibrotic PDE4B-preferential inhibitor.',
+      scaffoldClass: 'Difluoromethoxy-Pyridopyrimidinone',
+    },
+    {
+      name: 'WC-PDE4B-703 (Quinolinone-Morpholine Amide)',
+      smiles: 'COc1ccc(c2cc(=O)[nH]c3ccc(C(=O)N4CCOCC4)cc23)cc1F',
+      designRationale:
+        'Neutral morpholine amide lowers CNS penetration (Kp,uu < 0.15) to further decouple area-postrema emetic signaling.',
+      mechanismHypothesis: 'Peripherally restricted PDE4B inhibitor for chronic IPF dosing.',
+      scaffoldClass: 'Quinolinone-Morpholine',
+    },
+    {
+      name: 'WC-PDE4B-704 (Pyrazolopyridine Carboxamide)',
+      smiles: 'CCn1nc2c(c1C(=O)Nc3ccc(F)c(OC)c3)cccc2C#N',
+      designRationale:
+        'Cyano-pyrazolopyridine delivers high ligand efficiency (LE > 0.38) and crisp 4-step synthesis.',
+      mechanismHypothesis: 'Preferential PDE4B catalytic modulator dampening TGF-β/TNF-α cascades.',
+      scaffoldClass: 'Pyrazolopyridine',
+    },
+  ],
+  PTPN11: [
+    {
+      name: 'WC-SHP2-801 (Aminopyrazine-Spiroamine)',
+      smiles: 'Nc1nc(c2cccc(Cl)c2Cl)c(C)nc1N3CCC4(CC3)OCC(N)C4',
+      designRationale:
+        'Dichlorophenyl-aminopyrazine glues N-SH2/PTP tunnel (Arg111/Phe113) with sp3-rich spiro-oxolane amine.',
+      mechanismHypothesis: 'Allosteric SHP2 molecular glue locking closed autoinhibited conformation.',
+      scaffoldClass: 'Aminopyrazine-Spiroamine',
+    },
+    {
+      name: 'WC-SHP2-802 (Pyrazolopyrazine-Piperidine)',
+      smiles: 'Nc1nc(Sc2ccc(Cl)c(Cl)c2)c(C)nc1N3CCC(N)(C)CC3',
+      designRationale:
+        'Thioether hinge linker optimizes dihedral twist inside SHP2 tunnel while reducing basic amine pKa.',
+      mechanismHypothesis: 'Shuts down RTK-SHP2-SOS1 adaptive feedback in KRAS-mutant PDAC.',
+      scaffoldClass: 'Thio-Aminopyrazine',
+    },
+    {
+      name: 'WC-SHP2-803 (Pyrimidinone-Azetidine)',
+      smiles: 'Cc1nc(N2CC(N)(C)C2)nc(=O)n1c3cccc(Cl)c3F',
+      designRationale:
+        'Pyrimidinone core replaces pyrazine for lowered hERG risk and improved aqueous solubility.',
+      mechanismHypothesis: 'Allosteric SHP2 stabilizer synergistic with KRAS G12C/G12D inhibitors.',
+      scaffoldClass: 'Pyrimidinone-Azetidine',
+    },
+    {
+      name: 'WC-SHP2-804 (Indazolyl-Pyrazine Morpholine)',
+      smiles: 'Nc1nc(c2ccc3[nH]ncc3c2F)cnc1N4CCOCC4',
+      designRationale:
+        'Neutral morpholine analog removes basic primary amine to maximize SafetyScreen-8 cleanliness.',
+      mechanismHypothesis: 'Non-basic allosteric SHP2 tunnel binder with clean cardiac margin.',
+      scaffoldClass: 'Indazolyl-Pyrazine',
+    },
+  ],
+  TEAD1: [
+    {
+      name: 'WC-TEAD1-901 (Trifluoromethyl-Aryl Carboxamide)',
+      smiles: 'FC(F)(F)c1ccc(Oc2ccc(C(=O)N3CCOCC3)cc2)cc1',
+      designRationale:
+        'Linear CF3-diphenylether inserts deeply into the TEAD1 central palmitoylation cavity (Cys359/Val316).',
+      mechanismHypothesis: 'Displaces palmitate to dismantle YAP/TAZ-TEAD1 transcriptional escape.',
+      scaffoldClass: 'CF3-Diphenylether Amide',
+    },
+    {
+      name: 'WC-TEAD1-902 (Bicyclic Flufenamic Bioisostere)',
+      smiles: 'FC(F)(F)c1cccc(Nc2ncc(C(=O)NC3CC3)cc2)c1',
+      designRationale:
+        'Pyridine-cyclopropyl amide replaces carboxylic acid to boost tumor permeability and cut plasma protein binding.',
+      mechanismHypothesis: 'Allosteric palmitate-pocket binder blocking Hippo-pathway drug resistance.',
+      scaffoldClass: 'CF3-Anilinopyridine',
+    },
+    {
+      name: 'WC-TEAD1-903 (Isoindolinone-CF3 Ether)',
+      smiles: 'O=C1NCc2cc(Oc3ccc(C(F)(F)F)cc3)ccc12',
+      designRationale:
+        'Rigid isoindolinone head forms dual H-bonds near cavity mouth with excellent synthetic accessibility (SA < 2.6).',
+      mechanismHypothesis: 'Inhibits TEAD1 auto-palmitoylation and CTGF/CYR61 transcription.',
+      scaffoldClass: 'CF3-Isoindolinone',
+    },
+    {
+      name: 'WC-TEAD1-904 (Quinazolinone-Trifluoromethoxy)',
+      smiles: 'FC(F)(F)Oc1ccc(cc1)c2nc3ccc(F)cc3c(=O)[nH]2',
+      designRationale:
+        'Trifluoromethoxy-quinazolinone achieves crisp FTO novelty and metabolic stability against CYP oxidation.',
+      mechanismHypothesis: 'Re-sensitizes KRAS-inhibitor resistant PDAC via YAP-TEAD blockade.',
+      scaffoldClass: 'Trifluoromethoxy-Quinazolinone',
+    },
+  ],
+  GSK3B: [
+    {
+      name: 'WC-GSK3B-101 (Maleimide-Free Indazole-Pyrimidine)',
+      smiles: 'COc1ccc(cc1)c2nnc3c(N)nc(Nc4ccc(F)cn4)nc23',
+      designRationale:
+        'Non-maleimide triazolopyrimidine engages Val135 hinge without Michael-acceptor reactivity or β-catenin super-activation.',
+      mechanismHypothesis: 'Modulates GSK3β tau hyperphosphorylation with tight CNS exposure.',
+      scaffoldClass: 'Triazolopyrimidine',
+    },
+    {
+      name: 'WC-GSK3B-102 (Oxadiazole-Pyridine Amide)',
+      smiles: 'Cc1ncc(NC(=O)c2ccc(c3nnc(C)o3)cc2)cc1F',
+      designRationale:
+        'Compact benzamide-oxadiazole achieves low MW (312 Da) and clean CNS MPO > 4.5.',
+      mechanismHypothesis: 'Selective ATP-competitive GSK3β inhibitor sparing CDK2.',
+      scaffoldClass: 'Oxadiazole-Pyridinamide',
+    },
+    {
+      name: 'WC-GSK3B-103 (Thiazolyl-Pyrazine)',
+      smiles: 'CC(=O)Nc1nc(c2ccc(F)cc2)cs1',
+      designRationale:
+        'Low-MW acetamidothiazole fragment-grown scaffold offers high ligand efficiency and low clearance.',
+      mechanismHypothesis: 'Hinge-binding GSK3β attenuator suitable for chronic neuroprotection.',
+      scaffoldClass: 'Acetamidothiazole',
+    },
+    {
+      name: 'WC-GSK3B-104 (Pyrazolopyridine-Morpholine)',
+      smiles: 'Cn1nc2c(c1c3ccc(F)cc3)nc(N4CCOCC4)nc2',
+      designRationale:
+        'Morpholine vector tunes LogD7.4 to ~2.4 and avoids hERG basic nitrogen alerts.',
+      mechanismHypothesis: 'Balances tau reduction against Wnt signaling safety margin.',
+      scaffoldClass: 'Pyrazolopyrimidine-Morpholine',
+    },
+  ],
+  IRAK4: [
+    {
+      name: 'WC-IRAK4-101 (Imidazopyridazine Carboxamide)',
+      smiles: 'COc1cc(C(=O)Nc2nc3ccc(C)cn3n2)ccc1N4CCOCC4',
+      designRationale:
+        'Targets IRAK4 unique Tyr262 gatekeeper pocket with high kinase selectivity and clean SafetyScreen profile.',
+      mechanismHypothesis: 'Blocks MyD88-IRAK4-NFκB cytokine signaling in autoimmune/neuroinflammation.',
+      scaffoldClass: 'Imidazopyridazine-Benzamide',
+    },
+    {
+      name: 'WC-IRAK4-102 (Indazole-Oxetane Amide)',
+      smiles: 'Cc1nnc2ccc(NC(=O)c3ccc(C4COC4)cc3F)cc12',
+      designRationale:
+        'Oxetanyl fluorobenzamide lowers cLogP and eliminates CYP3A4 auto-inhibition.',
+      mechanismHypothesis: 'Selective IRAK4 ATP-site inhibitor suppressing IL-6 and TNF-α.',
+      scaffoldClass: 'Indazole-Oxetane Amide',
+    },
+    {
+      name: 'WC-IRAK4-103 (Pyrrolopyrimidine Sulfone)',
+      smiles: 'CS(=O)(=O)c1ccc(Nc2ncnc3[nH]cc(C)c23)cc1F',
+      designRationale:
+        'Methylsulfone fluorophenyl hinge anchor gives low unbound clearance and clean oral PK.',
+      mechanismHypothesis: 'Inhibits IRAK4 autophosphorylation downstream of TLR/IL-1R.',
+      scaffoldClass: 'Pyrrolopyrimidine-Sulfone',
+    },
+    {
+      name: 'WC-IRAK4-104 (Benzimidazole-Pyrazole)',
+      smiles: 'Cn1nc(C(=O)Nc2nc3cc(F)ccc3[nH]2)cc1C4CC4',
+      designRationale:
+        'Cyclopropyl-pyrazole benzimidazole provides strong H-bond donor/acceptor triad at Met265.',
+      mechanismHypothesis: 'Potent oral IRAK4 blocker with differentiated IP space.',
+      scaffoldClass: 'Pyrazole-Benzimidazole',
+    },
+  ],
+  GCK: [
+    {
+      name: 'WC-GCK-101 (Partial Allosteric Thiazole Amide)',
+      smiles: 'CC(C)Oc1cc(C(=O)Nc2nccs2)cc(c1)S(=O)(=O)C',
+      designRationale:
+        'Partial allosteric glucokinase activator tuned to moderate Kact shift to avoid pancreatic hypoglycemia.',
+      mechanismHypothesis: 'Stabilizes super-open-to-closed GCK equilibrium with hepatoselective bias.',
+      scaffoldClass: 'Sulfonyl-Thiazolamide',
+    },
+    {
+      name: 'WC-GCK-102 (Pyridyl-Isoxazole Activator)',
+      smiles: 'COc1ccc(C(C)C(=O)Nc2cc(C)on2)cc1S(=O)(=O)C',
+      designRationale:
+        'Isoxazole amide reduces lipophilicity and hepatocyte clearance relative to legacy diaryl GCKAs.',
+      mechanismHypothesis: 'Glucose-dependent GCK activation preserving physiological threshold.',
+      scaffoldClass: 'Isoxazole-Propionamide',
+    },
+    {
+      name: 'WC-GCK-103 (Pyrazine-Carboxamide GCKA)',
+      smiles: 'CC(C)c1cc(C(=O)Nc2cnccn2)cc(OC)c1F',
+      designRationale:
+        'Pyrazine-2-amide engages Arg63 allosteric clamp while lowering plasma protein binding.',
+      mechanismHypothesis: 'Allosteric GCK activation enhancing hepatic glucose uptake.',
+      scaffoldClass: 'Pyrazine-Benzamide',
+    },
+    {
+      name: 'WC-GCK-104 (Thiadiazole-Cyclohexyl Amide)',
+      smiles: 'CS(=O)(=O)c1ccc(C(C2CCCCC2)C(=O)Nc3nnc(C)s3)cc1',
+      designRationale:
+        'Thiadiazole motif balances LogD7.4 and avoids hepatotoxicity structural alerts.',
+      mechanismHypothesis: 'Dual hepatic/islet glucokinase partial activator.',
+      scaffoldClass: 'Thiadiazole-Carboxamide',
+    },
+  ],
+};
+
+// Deterministic hash-salted fallback scaffold bank for arbitrary custom targets (guarantees distinct SMILES per target symbol)
+const ARBITRARY_TARGET_CORE_BANK: Array<{
+  coreSmiles: string;
+  scaffoldClass: string;
+  rationaleTemplate: string;
+  mechanismTemplate: string;
+}> = [
+  {
+    coreSmiles: 'Fc1ccc(NC(=O)c2ccc(N3CCOCC3)nc2)cc1',
+    scaffoldClass: 'Morpholino-Nicotinamide',
+    rationaleTemplate: 'Template fallback scaffold A (neutral morpholino-nicotinamide) salted for {SYM}.',
+    mechanismTemplate: 'Non-target-specific template baseline evaluated against {SYM} pocket.',
+  },
+  {
+    coreSmiles: 'COc1ccc(c2nnc(C3CC3)o2)cc1C(=O)NC',
+    scaffoldClass: 'Oxadiazole-Benzamide',
+    rationaleTemplate: 'Template fallback scaffold B (oxadiazole-benzamide) salted for {SYM}.',
+    mechanismTemplate: 'Non-target-specific template baseline evaluated against {SYM} pocket.',
+  },
+  {
+    coreSmiles: 'CS(=O)(=O)c1ccc(c2cnc3[nH]ccc3c2)cc1',
+    scaffoldClass: 'Sulfonyl-Azaindole',
+    rationaleTemplate: 'Template fallback scaffold C (sulfonyl-azaindole) salted for {SYM}.',
+    mechanismTemplate: 'Non-target-specific template baseline evaluated against {SYM} pocket.',
+  },
+  {
+    coreSmiles: 'Cn1nc(c2ccc(F)cc2)cc1C(=O)N3CCOCC3',
+    scaffoldClass: 'Pyrazole-Morpholine Amide',
+    rationaleTemplate: 'Template fallback scaffold D (pyrazole-morpholine) salted for {SYM}.',
+    mechanismTemplate: 'Non-target-specific template baseline evaluated against {SYM} pocket.',
+  },
+  {
+    coreSmiles: 'O=C(Nc1ccc(F)c(OC)c1)c2cc3ccccc3[nH]2',
+    scaffoldClass: 'Indole-Carboxamide',
+    rationaleTemplate: 'Template fallback scaffold E (indole-carboxamide) salted for {SYM}.',
+    mechanismTemplate: 'Non-target-specific template baseline evaluated against {SYM} pocket.',
+  },
+  {
+    coreSmiles: 'Cc1ccc(C(=O)Nc2nc3ccccc3s2)cc1OC',
+    scaffoldClass: 'Benzothiazole-Benzamide',
+    rationaleTemplate: 'Template fallback scaffold F (benzothiazole-amide) salted for {SYM}.',
+    mechanismTemplate: 'Non-target-specific template baseline evaluated against {SYM} pocket.',
+  },
+  {
+    coreSmiles: 'COc1cc2ncnc(Nc3ccc(F)cc3)c2cc1C',
+    scaffoldClass: 'Quinazoline-Aniline',
+    rationaleTemplate: 'Template fallback scaffold G (quinazoline-aniline) salted for {SYM}.',
+    mechanismTemplate: 'Non-target-specific template baseline evaluated against {SYM} pocket.',
+  },
+  {
+    coreSmiles: 'O=C1Nc2ccc(F)cc2C(c3ccc(OC)cc3)N1',
+    scaffoldClass: 'Dihydroquinazolinone',
+    rationaleTemplate: 'Template fallback scaffold H (dihydroquinazolinone) salted for {SYM}.',
+    mechanismTemplate: 'Non-target-specific template baseline evaluated against {SYM} pocket.',
+  },
+];
+
+const ARBITRARY_TARGET_CAPS = [
+  { prefix: '', suffix: '', tag: 'Parent' },
+  { prefix: 'C', suffix: '', tag: 'Methyl-Analog' },
+  { prefix: 'CC', suffix: '', tag: 'Ethyl-Analog' },
+  { prefix: 'F', suffix: '', tag: 'Fluoro-Cap' },
+];
+
+function hashTargetSymbol(symbol: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < symbol.length; i += 1) {
+    h ^= symbol.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h >>> 0);
+}
+
+function buildSaltedArbitraryFallback(
+  sym: string,
+  modality: DiscoveryModality
+): DeNovoCandidateInput[] {
+  const hash = hashTargetSymbol(`${sym}:${modality}`);
+  const results: DeNovoCandidateInput[] = [];
+  const used = new Set<string>();
+  const ringSubstituents = ['C', 'CC', 'OC', 'F', 'Cl', 'C#N', 'C(C)C', 'C1CC1'];
+  const baseScaffolds = [
+    (sub: string) => `O=C(Nc1ccc(${sub})cc1)c2ccc(N3CCOCC3)nc2`,
+    (sub: string) => `Cn1nc(c2ccc(${sub})cc2)cc1C(=O)Nc3ccncc3`,
+    (sub: string) => `CS(=O)(=O)c1ccc(Nc2ncnc3[nH]cc(${sub})c23)cc1`,
+    (sub: string) => `O=C1Nc2ccc(${sub})cc2OC(c3ccccc3)C1`,
+    (sub: string) => `COc1cc(C(=O)Nc2nccs2)ccc1${sub === 'OC' ? 'F' : sub}`,
+    (sub: string) => `Nc1nc(c2ccc(${sub})cc2)cnc1C(=O)N3CCOCC3`,
+  ];
+
+  for (let i = 0; i < 4; i += 1) {
+    const coreIdx = (hash + i * 3) % baseScaffolds.length;
+    const subIdx = (hash + i * 5 + Math.floor(hash / 7)) % ringSubstituents.length;
+    const sub = ringSubstituents[subIdx];
+    const smiles = baseScaffolds[coreIdx](sub);
+    const meta = ARBITRARY_TARGET_CORE_BANK[(hash + i) % ARBITRARY_TARGET_CORE_BANK.length];
+    const cap = ARBITRARY_TARGET_CAPS[(hash + i) % ARBITRARY_TARGET_CAPS.length];
+    const finalSmiles = !used.has(smiles) && analyzeMolecule(smiles).success ? smiles : meta.coreSmiles;
+    used.add(finalSmiles);
+    results.push({
+      name: `WC-${sym}-FB0${i + 1} (${meta.scaffoldClass})`,
+      smiles: finalSmiles,
+      designRationale: meta.rationaleTemplate.replace(/\{SYM\}/g, sym) + ` [${cap.tag}]`,
+      mechanismHypothesis: meta.mechanismTemplate.replace(/\{SYM\}/g, sym),
+      scaffoldClass: meta.scaffoldClass,
+      isFallbackTemplate: true,
+      generationSource: 'template-fallback',
+    });
+  }
+  return results;
+}
+
 export function buildFallbackDeNovoForTarget(
   targetSymbol: string,
   modality: DiscoveryModality
 ): DeNovoCandidateInput[] {
   const sym = targetSymbol.trim().toUpperCase();
+  const markFallback = (items: DeNovoCandidateInput[]): DeNovoCandidateInput[] =>
+    items.map((item) => ({
+      ...item,
+      isFallbackTemplate: true,
+      generationSource: 'template-fallback',
+    }));
+
   for (const preset of CURATED_DISEASE_PRESETS) {
     if (preset.deNovoSeedsBySymbol[sym]) {
-      return preset.deNovoSeedsBySymbol[sym];
+      return markFallback(preset.deNovoSeedsBySymbol[sym]);
     }
   }
-  if (modality === 'cns_bic') {
-    return CURATED_DISEASE_PRESETS[1].deNovoSeedsBySymbol.NLRP3.map((c, idx) => ({
-      ...c,
-      name: `WC-${sym}-CNS0${idx + 1} (${c.scaffoldClass})`,
-    }));
+  if (TARGET_SPECIFIC_FALLBACK_LIBRARY[sym]) {
+    return markFallback(TARGET_SPECIFIC_FALLBACK_LIBRARY[sym]);
   }
-  if (modality === 'selective_kinase') {
-    return CURATED_DISEASE_PRESETS[0].deNovoSeedsBySymbol.WEE1.map((c, idx) => ({
-      ...c,
-      name: `WC-${sym}-KIN0${idx + 1} (${c.scaffoldClass})`,
-    }));
-  }
-  return CURATED_DISEASE_PRESETS[2].deNovoSeedsBySymbol.TNIK.map((c, idx) => ({
-    ...c,
-    name: `WC-${sym}-NOV0${idx + 1} (${c.scaffoldClass})`,
-  }));
+  return buildSaltedArbitraryFallback(sym, modality);
 }

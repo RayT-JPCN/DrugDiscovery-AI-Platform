@@ -2,7 +2,13 @@ import React, { useMemo, useState } from 'react';
 import {
   Archive,
   Check,
+  ChevronDown,
+  ChevronUp,
   Cloud,
+  Download,
+  FileSpreadsheet,
+  FlaskConical,
+  GitBranch,
   HardDrive,
   Kanban,
   Plus,
@@ -17,6 +23,14 @@ import {
   type PipelineStage,
   type ProgramPipelineCandidate,
 } from '../scientific/v115Engine';
+import {
+  buildPipelineChemistCsv,
+  buildPipelineChemistSdf,
+  parsePipelineProvenance,
+  type PipelineProvenanceKind,
+} from '../scientific/v137PlatformUpgrades';
+import { analyzeMolecule } from '../scientific/smiles';
+import { Molecule2DViewer } from './Molecule2DViewer';
 import type { User } from '../firebase';
 
 interface ProgramPipelineCardProps {
@@ -24,6 +38,7 @@ interface ProgramPipelineCardProps {
   user: User | null;
   onSignInGoogle: () => Promise<void>;
   onPromoteActiveLead?: () => Promise<void>;
+  onLoadToWorkspace?: (item: ProgramPipelineCandidate) => void;
   onUpdateItem: (
     itemId: string,
     patch: {
@@ -35,6 +50,13 @@ interface ProgramPipelineCardProps {
   ) => Promise<void>;
   onArchiveItem: (itemId: string) => Promise<void>;
 }
+
+const PROVENANCE_STYLES: Record<PipelineProvenanceKind, string> = {
+  evolved: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+  gemini_live: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  template_fallback: 'bg-amber-50 text-amber-800 border-amber-200',
+  workspace: 'bg-slate-100 text-slate-700 border-slate-200',
+};
 
 const STAGE_STYLES: Record<PipelineStage, string> = {
   HIT: 'bg-slate-100 text-slate-800 border-slate-300',
@@ -55,16 +77,20 @@ export const ProgramPipelineCard: React.FC<ProgramPipelineCardProps> = ({
   user,
   onSignInGoogle,
   onPromoteActiveLead,
+  onLoadToWorkspace,
   onUpdateItem,
   onArchiveItem,
 }) => {
   const { locale } = useI18n();
+  const isEn = locale === 'en';
   const copy = V115_COPY[locale].programPipeline;
 
   const [stageFilter, setStageFilter] = useState<'ALL' | PipelineStage>('ALL');
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [savedItemId, setSavedItemId] = useState<string | null>(null);
   const [promotedToast, setPromotedToast] = useState(false);
+  const [expandedLineageId, setExpandedLineageId] = useState<string | null>(null);
+  const [exportToast, setExportToast] = useState<string | null>(null);
 
   const activeItems = useMemo(
     () => items.filter((it) => it.status === 'active'),
@@ -106,6 +132,42 @@ export const ProgramPipelineCard: React.FC<ProgramPipelineCardProps> = ({
     setTimeout(() => setSavedItemId(null), 2000);
   };
 
+  const triggerDownload = (content: string, filename: string, mime: string, label: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    setExportToast(label);
+    setTimeout(() => setExportToast(null), 2600);
+  };
+
+  const handleExportSdfPack = () => {
+    if (filteredItems.length === 0) return;
+    const sdf = buildPipelineChemistSdf(filteredItems);
+    const stamp = new Date().toISOString().slice(0, 10);
+    triggerDownload(
+      sdf,
+      `Pipeline_Chemist_Pack_${stageFilter}_${stamp}.sdf`,
+      'chemical/x-mdl-sdfile;charset=utf-8;',
+      isEn ? `Exported ${filteredItems.length} molecules (SDF)` : `已导出 ${filteredItems.length} 个分子 SDF 交付库`
+    );
+  };
+
+  const handleExportCsvPack = () => {
+    if (filteredItems.length === 0) return;
+    const csv = buildPipelineChemistCsv(filteredItems);
+    const stamp = new Date().toISOString().slice(0, 10);
+    triggerDownload(
+      csv,
+      `Pipeline_Synthesis_Manifest_${stageFilter}_${stamp}.csv`,
+      'text/csv;charset=utf-8;',
+      isEn ? `Exported ${filteredItems.length} rows (CSV)` : `已导出 ${filteredItems.length} 条合成清单 CSV`
+    );
+  };
+
   return (
     <section
       data-testid="program-pipeline-card"
@@ -127,11 +189,39 @@ export const ProgramPipelineCard: React.FC<ProgramPipelineCardProps> = ({
               {user ? <Cloud className="w-3 h-3" /> : <HardDrive className="w-3 h-3" />}
               <span>{user ? copy.cloudBadge : copy.localBadge}</span>
             </span>
+            {exportToast && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-semibold">
+                <Check className="w-3 h-3" />
+                <span>{exportToast}</span>
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-600 mt-1">{copy.subtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {filteredItems.length > 0 && (
+            <>
+              <button
+                type="button"
+                data-testid="pipeline-export-sdf-btn"
+                onClick={handleExportSdfPack}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-indigo-600" />
+                <span>{isEn ? 'Export SDF Pack' : '导出 SDF 分子库'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="pipeline-export-csv-btn"
+                onClick={handleExportCsvPack}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 transition-colors cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{isEn ? 'Synthesis CSV' : '导出合成清单 CSV'}</span>
+              </button>
+            </>
+          )}
           {!user && (
             <button
               type="button"
@@ -196,6 +286,8 @@ export const ProgramPipelineCard: React.FC<ProgramPipelineCardProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {filteredItems.map((item) => {
             const draftNote = noteDrafts[item.id] ?? item.reviewNote;
+            const prov = parsePipelineProvenance(item);
+            const isExpanded = expandedLineageId === item.id;
             return (
               <div
                 key={item.id}
@@ -203,14 +295,49 @@ export const ProgramPipelineCard: React.FC<ProgramPipelineCardProps> = ({
                 className="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5 space-y-3"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-900 text-white">
                         {item.targetSymbol}
                       </span>
                       <span className="text-xs font-bold text-slate-900">{item.moleculeName}</span>
+                      <span
+                        data-testid={`pipeline-provenance-badge-${item.id}`}
+                        className={`px-1.5 py-0.5 rounded border font-mono text-[10px] font-semibold ${PROVENANCE_STYLES[prov.sourceKind]}`}
+                      >
+                        {isEn ? prov.badgeLabelEn : prov.badgeLabelZh}
+                      </span>
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5">{item.programName}</div>
+                    {(prov.deltaMpoLabel || prov.fihDeltaLabel || prov.safetyLabel || prov.ftoLabel) && (
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[10px] font-mono">
+                        {prov.parentName && (
+                          <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
+                            R0: {prov.parentName}
+                          </span>
+                        )}
+                        {prov.deltaMpoLabel && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
+                            {prov.deltaMpoLabel}
+                          </span>
+                        )}
+                        {prov.fihDeltaLabel && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800">
+                            {prov.fihDeltaLabel}
+                          </span>
+                        )}
+                        {prov.safetyLabel && (
+                          <span className="px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800">
+                            {prov.safetyLabel}
+                          </span>
+                        )}
+                        {prov.ftoLabel && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700">
+                            {prov.ftoLabel}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <span className={`px-2 py-0.5 rounded border font-mono text-[10px] font-bold ${STAGE_STYLES[item.stage]}`}>
@@ -241,6 +368,105 @@ export const ProgramPipelineCard: React.FC<ProgramPipelineCardProps> = ({
                     <div className="font-bold text-teal-800">{item.bcsClass}</div>
                   </div>
                 </div>
+
+                {/* Action Strip: Load into Workspace + Collapsible Structure / R0->Rk Lineage */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid={`pipeline-lineage-toggle-${item.id}`}
+                    onClick={() => setExpandedLineageId(isExpanded ? null : item.id)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 cursor-pointer"
+                  >
+                    <GitBranch className="w-3 h-3 text-indigo-600" />
+                    <span>
+                      {prov.parentSmiles
+                        ? isEn
+                          ? `Compare R0 → R${prov.evolvedRound ?? 1} Structure`
+                          : `展开 R0 → R${prov.evolvedRound ?? 1} 结构对照`
+                        : isEn
+                          ? 'Inspect 2D Structure & SMILES'
+                          : '查看 2D 结构与 SMILES'}
+                    </span>
+                    {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                  </button>
+
+                  {onLoadToWorkspace && (
+                    <button
+                      type="button"
+                      data-testid={`pipeline-load-workspace-${item.id}`}
+                      onClick={() => onLoadToWorkspace(item)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-semibold text-blue-800 transition-colors cursor-pointer"
+                    >
+                      <FlaskConical className="w-3 h-3" />
+                      <span>{isEn ? 'Load into Workspace' : '载入工作台深度评估'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {isExpanded && (() => {
+                  const promotedParsed = analyzeMolecule(item.smiles);
+                  const parentParsed = prov.parentSmiles ? analyzeMolecule(prov.parentSmiles) : null;
+                  return (
+                    <div
+                      data-testid={`pipeline-lineage-drawer-${item.id}`}
+                      className="rounded-lg border border-indigo-200/80 bg-white p-3 space-y-2"
+                    >
+                      {prov.parentSmiles && parentParsed?.success ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2 space-y-1">
+                            <div className="text-[10px] font-mono font-semibold text-slate-600">
+                              {isEn
+                                ? `Baseline R0: ${prov.parentName ?? 'Parent'}`
+                                : `基线 R0：${prov.parentName ?? '母核'}`}
+                            </div>
+                            <Molecule2DViewer
+                              graph={parentParsed.graph}
+                              formula={parentParsed.descriptors.formula}
+                              compact
+                              heightClass="h-[140px]"
+                            />
+                            <div className="font-mono text-[9.5px] text-slate-500 break-all">
+                              {prov.parentSmiles}
+                            </div>
+                          </div>
+                          <div className="rounded-md border border-indigo-200 bg-indigo-50/40 p-2 space-y-1">
+                            <div className="text-[10px] font-mono font-semibold text-indigo-800">
+                              {isEn
+                                ? `Promoted R${prov.evolvedRound ?? 1}: ${item.moleculeName}`
+                                : `入库进化分子：${item.moleculeName}`}
+                            </div>
+                            {promotedParsed.success && (
+                              <Molecule2DViewer
+                                graph={promotedParsed.graph}
+                                formula={promotedParsed.descriptors.formula}
+                                compact
+                                heightClass="h-[140px]"
+                              />
+                            )}
+                            <div className="font-mono text-[9.5px] text-indigo-900 break-all">
+                              {item.smiles}
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {promotedParsed.success && (
+                            <Molecule2DViewer
+                              graph={promotedParsed.graph}
+                              formula={promotedParsed.descriptors.formula}
+                              compact
+                              heightClass="h-[150px]"
+                            />
+                          )}
+                          <div className="text-[10px] font-mono text-slate-600 break-all">
+                            <span className="font-semibold text-slate-800 mr-1.5">Canonical SMILES:</span>
+                            {item.smiles}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Stage & Go/Hold/Kill Controls */}
                 <div className="grid grid-cols-2 gap-2">

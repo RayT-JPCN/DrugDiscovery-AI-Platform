@@ -24,7 +24,7 @@ export const SharedSnapshotReadOnlyView: React.FC<SharedSnapshotReadOnlyViewProp
   const { locale } = useI18n();
   const [snapshot, setSnapshot] = useState<PublicShareSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
-  const [errorKind, setErrorKind] = useState<'revoked' | 'not_found' | 'network' | null>(null);
+  const [errorKind, setErrorKind] = useState<'revoked' | 'expired' | 'not_found' | 'network' | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -34,7 +34,8 @@ export const SharedSnapshotReadOnlyView: React.FC<SharedSnapshotReadOnlyViewProp
       .then(async (resp) => {
         if (!active) return;
         if (resp.status === 410) {
-          setErrorKind('revoked');
+          const payload = (await resp.json().catch(() => ({}))) as { reason?: string };
+          setErrorKind(payload.reason === 'expired' ? 'expired' : 'revoked');
           setSnapshot(null);
           return;
         }
@@ -97,23 +98,57 @@ export const SharedSnapshotReadOnlyView: React.FC<SharedSnapshotReadOnlyViewProp
   return (
     <div
       data-testid="shared-snapshot-readonly-view"
-      className="min-h-screen bg-[#F8FAFC] text-slate-900 py-8 px-4 sm:px-6 lg:px-8"
+      className="relative min-h-screen bg-[#F8FAFC] text-slate-900 py-8 px-4 sm:px-6 lg:px-8 overflow-hidden"
     >
-      <div className="max-w-5xl mx-auto space-y-6">
+      {/* v1.34.0: Confidential BD Data Room Watermark Overlay */}
+      {snapshot?.watermarkText && (
+        <div
+          data-testid="bd-dataroom-watermark"
+          aria-hidden="true"
+          className="pointer-events-none select-none fixed inset-0 z-10 flex flex-wrap items-center justify-center gap-24 overflow-hidden opacity-[0.06]"
+        >
+          {Array.from({ length: 12 }).map((_, idx) => (
+            <span
+              key={idx}
+              className="text-xl sm:text-2xl font-mono font-black tracking-widest text-slate-900 -rotate-25 whitespace-nowrap"
+            >
+              {snapshot.watermarkText}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="relative z-20 max-w-5xl mx-auto space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
           <div className="space-y-0.5">
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-mono text-blue-700 uppercase tracking-wider">
-              <Lock className="w-3.5 h-3.5" />
-              <span>
-                {locale === 'en'
-                  ? `Read-Only Research Snapshot · ${shareId}`
-                  : `只读科研审评快照 · ${shareId}`}
+            <div className="inline-flex flex-wrap items-center gap-2 text-[11px] font-mono text-blue-700 uppercase tracking-wider">
+              <span className="inline-flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5" />
+                <span>
+                  {locale === 'en'
+                    ? `Read-Only Research Snapshot · ${shareId}`
+                    : `只读科研审评快照 · ${shareId}`}
+                </span>
               </span>
+              {snapshot?.expiresAtIso && (
+                <span
+                  data-testid="bd-dataroom-expiry-badge"
+                  className="rounded bg-slate-200/80 px-2 py-0.5 text-[10px] font-semibold text-slate-700"
+                >
+                  {locale === 'en'
+                    ? `Expires ${snapshot.expiresAtIso.slice(0, 10)}`
+                    : `有效期至 ${snapshot.expiresAtIso.slice(0, 10)}`}
+                </span>
+              )}
             </div>
             <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
-              {locale === 'en'
-                ? 'Drug Discovery Executive Review Dossier'
-                : '新药研发候选分子与机制审评只读报告'}
+              {snapshot?.redactedSmiles
+                ? locale === 'en'
+                  ? 'BD Due-Diligence Data Room (Structure-Redacted)'
+                  : 'BD / 投资人尽调只读数据室（化学结构脱敏版）'
+                : locale === 'en'
+                  ? 'Drug Discovery Executive Review Dossier'
+                  : '新药研发候选分子与机制审评只读报告'}
             </h1>
           </div>
 
@@ -143,22 +178,50 @@ export const SharedSnapshotReadOnlyView: React.FC<SharedSnapshotReadOnlyViewProp
                 ? locale === 'en'
                   ? 'This Share Link Has Been Revoked'
                   : '该只读分享链接已被项目负责人撤销'
-                : locale === 'en'
-                  ? 'Share Snapshot Not Found'
-                  : '未找到对应的只读分享快照'}
+                : errorKind === 'expired'
+                  ? locale === 'en'
+                    ? 'This BD Data Room Link Has Expired'
+                    : '该 BD 尽调数据室链接已超过有效期'
+                  : locale === 'en'
+                    ? 'Share Snapshot Not Found'
+                    : '未找到对应的只读分享快照'}
             </h2>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
               {errorKind === 'revoked'
                 ? locale === 'en'
                   ? 'The owner disabled external access to this research snapshot.'
                   : '为保护知识产权与临床前数据安全，所有者已关闭此只读链接的外部访问权限。'
-                : locale === 'en'
-                  ? 'The link may have expired or contains an invalid snapshot identifier.'
-                  : '请检查链接是否完整，或联系项目负责人重新生成只读快照。'}
+                : errorKind === 'expired'
+                  ? locale === 'en'
+                    ? 'The time-bounded due-diligence window has closed. Request a fresh link from the program lead.'
+                    : '该尽调链接的授权时间窗口已到期，请联系项目负责人重新签发。'
+                  : locale === 'en'
+                    ? 'The link may have expired or contains an invalid snapshot identifier.'
+                    : '请检查链接是否完整，或联系项目负责人重新生成只读快照。'}
             </p>
           </div>
         ) : snapshot ? (
           <div className="space-y-5">
+            {snapshot.redactedSmiles && (
+              <div
+                data-testid="bd-redacted-banner"
+                className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950"
+              >
+                <div className="flex items-center gap-2 font-semibold">
+                  <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>
+                    {locale === 'en'
+                      ? 'Structure Redaction Active: Raw SMILES are masked server-side prior to transmission (NDA required for chemical disclosure).'
+                      : '结构脱敏保护已开启：核心 SMILES 已在服务端下发前脱敏遮蔽，仅展示成药性、安全边际与对接定量指标（签署 NDA 后可开放结构）。'}
+                  </span>
+                </div>
+                {snapshot.watermarkText && (
+                  <span className="font-mono text-[10.5px] px-2 py-0.5 rounded bg-white border border-amber-200 text-amber-900">
+                    {snapshot.watermarkText}
+                  </span>
+                )}
+              </div>
+            )}
             {/* Governance Decision & Target Overview */}
             <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -269,7 +332,7 @@ export const SharedSnapshotReadOnlyView: React.FC<SharedSnapshotReadOnlyViewProp
                         <td className="py-2 pr-3 font-mono text-slate-500">#{c.rank}</td>
                         <td className="py-2 px-2">
                           <div className="font-semibold text-slate-900">{c.name}</div>
-                          <div className="text-[10.5px] font-mono text-slate-400 truncate max-w-[260px]">
+                          <div className="text-[10.5px] font-mono text-slate-400 truncate max-w-[440px]">
                             {c.smiles}
                           </div>
                         </td>

@@ -1,4 +1,5 @@
 import type { SavedEvaluationSummary, SavedResearchRun } from './historyService';
+import { buildRedactedSmilesMask, computeShareExpiryIso } from './v134Engine';
 
 export type GovernanceDecision = 'PENDING' | 'GO' | 'HOLD' | 'KILL';
 
@@ -36,6 +37,9 @@ export interface PublicShareSnapshot {
   aiExecutiveSummary: string | null;
   createdAtIso: string;
   active: boolean;
+  redactedSmiles?: boolean;
+  watermarkText?: string;
+  expiresAtIso?: string | null;
 }
 
 export interface ServerShareSnapshotRecord extends PublicShareSnapshot {
@@ -66,6 +70,9 @@ export function buildServerShareSnapshotRecord(params: {
   isAuthenticatedOwner: boolean;
   decisionOverride?: GovernanceDecision;
   rationaleOverride?: string;
+  redactedSmiles?: boolean;
+  watermarkText?: string;
+  expiresInDays?: number | null;
 }): ServerShareSnapshotRecord {
   const { run } = params;
   const topCandidates: PublicShareCandidateRow[] = (run.evaluationSummaries ?? [])
@@ -123,13 +130,19 @@ export function buildServerShareSnapshotRecord(params: {
     createdAtIso: new Date().toISOString(),
     revokedAtIso: null,
     active: true,
+    redactedSmiles: Boolean(params.redactedSmiles),
+    watermarkText: (params.watermarkText ?? '').trim().slice(0, 80),
+    expiresAtIso: computeShareExpiryIso(params.expiresInDays),
   };
 }
 
 /**
  * Strips owner PII (ownerId, ownerScopeKey, ownerEmail, internal flags) before returning a public read-only snapshot.
+ * When `redactedSmiles` is enabled (BD Due-Diligence Data Room mode), masks raw chemical structures server-side
+ * before serialization so external recipients cannot inspect SMILES via DevTools or network responses.
  */
 export function toPublicShareSnapshot(record: ServerShareSnapshotRecord): PublicShareSnapshot {
+  const isRedacted = Boolean(record.redactedSmiles);
   return {
     shareId: record.shareId,
     researchId: record.researchId,
@@ -146,9 +159,17 @@ export function toPublicShareSnapshot(record: ServerShareSnapshotRecord): Public
     meanLogS: record.meanLogS,
     meanToxRisk: record.meanToxRisk,
     bestDockingKcal: record.bestDockingKcal,
-    topCandidates: record.topCandidates,
+    topCandidates: isRedacted
+      ? record.topCandidates.map((c) => ({
+          ...c,
+          smiles: buildRedactedSmilesMask(c.mw, c.logP),
+        }))
+      : record.topCandidates,
     aiExecutiveSummary: record.aiExecutiveSummary,
     createdAtIso: record.createdAtIso,
     active: record.active,
+    redactedSmiles: isRedacted,
+    watermarkText: record.watermarkText || '',
+    expiresAtIso: record.expiresAtIso ?? null,
   };
 }

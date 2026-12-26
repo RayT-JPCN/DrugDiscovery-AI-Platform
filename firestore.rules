@@ -512,6 +512,88 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // v1.27.0: Collaborative DMTA Kanban Molecule Annotations & Role-Tagged Comments
+    function parentAnnotationPath(annotationId) {
+      return /databases/$(database)/documents/moleculeAnnotations/$(annotationId);
+    }
+
+    function isParentAnnotationActiveOwner(annotationId) {
+      return exists(parentAnnotationPath(annotationId))
+        && get(parentAnnotationPath(annotationId)).data.status == 'active'
+        && (
+          get(parentAnnotationPath(annotationId)).data.ownerId == request.auth.uid
+          || isAdmin()
+        );
+    }
+
+    function isValidMoleculeAnnotation(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'ownerEmail',
+          'targetSymbol',
+          'moleculeName',
+          'smiles',
+          'tag',
+          'dmtaStage',
+          'mpoScore',
+          'note',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'ownerEmail',
+          'targetSymbol',
+          'moleculeName',
+          'smiles',
+          'tag',
+          'dmtaStage',
+          'mpoScore',
+          'note',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && (data.ownerId == request.auth.uid || isAdmin())
+        && isValidEmail(data.ownerEmail)
+        && isValidString(data.targetSymbol, 1, 40)
+        && isValidString(data.moleculeName, 1, 120)
+        && isValidString(data.smiles, 1, 500)
+        && data.tag in ['LEAD', 'BACKUP', 'SYNTHESIZE', 'REVIEWING', 'REJECTED']
+        && data.dmtaStage in ['DESIGN', 'MAKE', 'TEST', 'ANALYZE']
+        && data.mpoScore is number && data.mpoScore >= 0 && data.mpoScore <= 100
+        && isValidString(data.note, 0, 600)
+        && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMoleculeComment(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'authorEmail',
+          'roleTag',
+          'body',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'authorEmail',
+          'roleTag',
+          'body',
+          'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidEmail(data.authorEmail)
+        && data.authorEmail == request.auth.token.email
+        && data.roleTag in ['MedChem', 'DMPK', 'Tox', 'Biology', 'Admin']
+        && isValidString(data.body, 1, 1000)
+        && data.createdAt is timestamp;
+    }
+
     // Collection 1: /researchRuns/{runId}
     match /researchRuns/{runId} {
       allow get: if isVerifiedUser()
@@ -750,6 +832,79 @@ service cloud.firestore {
       allow delete: if isVerifiedUser()
         && isValidId(itemId)
         && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Collection 8: /moleculeAnnotations/{annotationId} (v1.27.0 Collaborative DMTA Kanban & Comments)
+    match /moleculeAnnotations/{annotationId} {
+      allow get: if isVerifiedUser()
+        && isValidId(annotationId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isVerifiedUser()
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && request.query.limit != null
+        && request.query.limit <= 60;
+
+      allow create: if isVerifiedUser()
+        && isValidId(annotationId)
+        && isValidMoleculeAnnotation(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().ownerEmail == request.auth.token.email
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(annotationId)
+        && isValidMoleculeAnnotation(incoming())
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && (existing().status != 'archived' || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['tag', 'dmtaStage', 'note', 'updatedAt'])
+            && incoming().status == 'active'
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && incoming().status == 'archived'
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(annotationId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /comments/{commentId} {
+        allow get: if isVerifiedUser()
+          && isValidId(annotationId)
+          && isValidId(commentId)
+          && (existing().ownerId == request.auth.uid || isAdmin());
+
+        allow list: if isVerifiedUser()
+          && isValidId(annotationId)
+          && isParentAnnotationActiveOwner(annotationId)
+          && request.query.limit != null
+          && request.query.limit <= 30;
+
+        allow create: if isVerifiedUser()
+          && isValidId(annotationId)
+          && isValidId(commentId)
+          && isValidMoleculeComment(incoming())
+          && incoming().createdAt == request.time
+          && isParentAnnotationActiveOwner(annotationId);
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(annotationId)
+          && isValidId(commentId)
+          && (existing().ownerId == request.auth.uid || isAdmin());
+      }
     }
   }
 }

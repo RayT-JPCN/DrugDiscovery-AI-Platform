@@ -1049,7 +1049,7 @@ export function buildSessionSnapshotJson(input: {
 }): string {
   const payload: ResearchSessionSnapshot = {
     schema: 'WANGCAI_DRUGDISCOVERY_SESSION_V1',
-    platformVersion: 'v1.25.0',
+    platformVersion: 'v1.31.0',
     exportedAtIso: new Date().toISOString(),
     target: input.target,
     researchGoal: input.researchGoal,
@@ -1107,7 +1107,7 @@ export function parseAndValidateSessionSnapshot(
       ok: true,
       snapshot: {
         schema: 'WANGCAI_DRUGDISCOVERY_SESSION_V1',
-        platformVersion: typeof parsed.platformVersion === 'string' ? parsed.platformVersion : 'v1.25.0',
+        platformVersion: typeof parsed.platformVersion === 'string' ? parsed.platformVersion : 'v1.31.0',
         exportedAtIso: typeof parsed.exportedAtIso === 'string' ? parsed.exportedAtIso : new Date().toISOString(),
         target: parsed.target,
         researchGoal: typeof parsed.researchGoal === 'string' ? parsed.researchGoal : '',

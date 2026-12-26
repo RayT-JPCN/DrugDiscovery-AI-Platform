@@ -80,218 +80,220 @@ export const Molecule2DViewer: React.FC<Molecule2DViewerProps> = ({
         role="img"
         aria-label={title ? `${title} ${t.viewer.ariaSuffix}` : t.viewer.ariaSuffix}
       >
-        <defs>
-          <pattern
-            id="lab-grid"
-            width="28"
-            height="28"
-            patternUnits="userSpaceOnUse"
-          >
-            <path
-              d="M 28 0 L 0 0 0 28"
-              fill="none"
-              stroke="#F1F5F9"
-              strokeWidth="1"
-            />
-          </pattern>
-        </defs>
-        <rect x="-1500" y="-1500" width="3000" height="3000" fill="url(#lab-grid)" />
-
-        {/* Bonds */}
-        <g>
-          {graph.bonds.map((bond) => {
-            const a = graph.atoms[bond.from];
-            const b = graph.atoms[bond.to];
-            if (!a || !b) return null;
-            const dx = b.x - a.x;
-            const dy = b.y - a.y;
-            const len = Math.hypot(dx, dy) || 1;
-            const nx = (-dy / len) * 3.2;
-            const ny = (dx / len) * 3.2;
-
-            if (bond.order === 2) {
-              return (
-                <g key={bond.id}>
-                  <line
-                    x1={a.x + nx * 0.75}
-                    y1={a.y + ny * 0.75}
-                    x2={b.x + nx * 0.75}
-                    y2={b.y + ny * 0.75}
-                    stroke="#334155"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                  />
-                  <line
-                    x1={a.x - nx * 0.75}
-                    y1={a.y - ny * 0.75}
-                    x2={b.x - nx * 0.75}
-                    y2={b.y - ny * 0.75}
-                    stroke="#334155"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                  />
-                </g>
-              );
-            }
-
-            if (bond.order === 3) {
-              return (
-                <g key={bond.id}>
-                  <line
-                    x1={a.x}
-                    y1={a.y}
-                    x2={b.x}
-                    y2={b.y}
-                    stroke="#334155"
-                    strokeWidth="1.9"
-                    strokeLinecap="round"
-                  />
-                  <line
-                    x1={a.x + nx * 1.2}
-                    y1={a.y + ny * 1.2}
-                    x2={b.x + nx * 1.2}
-                    y2={b.y + ny * 1.2}
-                    stroke="#334155"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                  />
-                  <line
-                    x1={a.x - nx * 1.2}
-                    y1={a.y - ny * 1.2}
-                    x2={b.x - nx * 1.2}
-                    y2={b.y - ny * 1.2}
-                    stroke="#334155"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                  />
-                </g>
-              );
-            }
-
-            if (bond.order === 1.5) {
-              return (
-                <g key={bond.id}>
-                  <line
-                    x1={a.x}
-                    y1={a.y}
-                    x2={b.x}
-                    y2={b.y}
-                    stroke="#334155"
-                    strokeWidth="2.1"
-                    strokeLinecap="round"
-                  />
-                  <line
-                    x1={a.x + nx * 1.05}
-                    y1={a.y + ny * 1.05}
-                    x2={b.x + nx * 1.05}
-                    y2={b.y + ny * 1.05}
-                    stroke="#2563EB"
-                    strokeWidth="1.35"
-                    strokeDasharray="3.5 3"
-                    strokeLinecap="round"
-                  />
-                </g>
-              );
-            }
-
-            return (
-              <line
-                key={bond.id}
-                x1={a.x}
-                y1={a.y}
-                x2={b.x}
-                y2={b.y}
-                stroke="#334155"
-                strokeWidth="2.1"
-                strokeLinecap="round"
+        <g aria-hidden={!interactiveEditMode ? 'true' : undefined}>
+          <defs>
+            <pattern
+              id="lab-grid"
+              width="28"
+              height="28"
+              patternUnits="userSpaceOnUse"
+            >
+              <path
+                d="M 28 0 L 0 0 0 28"
+                fill="none"
+                stroke="#F1F5F9"
+                strokeWidth="1"
               />
-            );
-          })}
-        </g>
+            </pattern>
+          </defs>
+          <rect x="-1500" y="-1500" width="3000" height="3000" fill="url(#lab-grid)" />
 
-        {/* Atoms */}
-        <g>
-          {graph.atoms.map((atom) => {
-            const isCarbon = atom.element === 'C';
-            const showLabel = !isCarbon || showCarbonLabels || atom.degree === 0;
-            const color = ELEMENT_COLOR[atom.element] ?? '#0F172A';
-            const isHovered = hoveredAtom?.id === atom.id;
-            const labelText =
-              !isCarbon && atom.implicitH > 0 && !compact
-                ? `${atom.element}H${atom.implicitH > 1 ? atom.implicitH : ''}`
-                : atom.element;
+          {/* Bonds */}
+          <g>
+            {graph.bonds.map((bond) => {
+              const a = graph.atoms[bond.from];
+              const b = graph.atoms[bond.to];
+              if (!a || !b) return null;
+              const dx = b.x - a.x;
+              const dy = b.y - a.y;
+              const len = Math.hypot(dx, dy) || 1;
+              const nx = (-dy / len) * 3.2;
+              const ny = (dx / len) * 3.2;
 
-            const rawRisks = atomHighlights?.[atom.id] ?? [];
-            const visibleRisks = activeRiskLayers
-              ? rawRisks.filter((r) => activeRiskLayers[r])
-              : rawRisks;
-
-            const isSelected = interactiveEditMode && selectedAtomId === atom.id;
-
-            return (
-              <g
-                key={atom.id}
-                data-testid={interactiveEditMode ? `atom-node-${atom.id}` : undefined}
-                transform={`translate(${atom.x}, ${atom.y})`}
-                onMouseEnter={() => setHoveredAtom(atom)}
-                onMouseLeave={() => setHoveredAtom(null)}
-                onClick={interactiveEditMode ? () => onSelectAtom?.(atom.id) : undefined}
-                className="cursor-pointer"
-              >
-                {interactiveEditMode && (
-                  <circle
-                    r="13.5"
-                    fill="transparent"
-                    stroke={isSelected ? '#1D4ED8' : 'transparent'}
-                    strokeWidth={isSelected ? '2.2' : '0'}
-                  />
-                )}
-                {visibleRisks.map((riskCat, idx) => {
-                  const st = RISK_HALO_STYLE[riskCat];
-                  return (
-                    <circle
-                      key={riskCat}
-                      data-testid={`atom-risk-halo-${riskCat}`}
-                      r={compact ? 11 + idx * 3 : 14 + idx * 3.5}
-                      fill={st.fill}
-                      stroke={st.stroke}
-                      strokeWidth="1.4"
-                      strokeDasharray={idx > 0 ? '3 2' : undefined}
+              if (bond.order === 2) {
+                return (
+                  <g key={bond.id}>
+                    <line
+                      x1={a.x + nx * 0.75}
+                      y1={a.y + ny * 0.75}
+                      x2={b.x + nx * 0.75}
+                      y2={b.y + ny * 0.75}
+                      stroke="#334155"
+                      strokeWidth="2"
+                      strokeLinecap="round"
                     />
-                  );
-                })}
-                {(isHovered || isSelected) && (
-                  <circle
-                    r="13"
-                    fill={isSelected ? '#BFDBFE' : '#DBEAFE'}
-                    stroke={isSelected ? '#1D4ED8' : '#2563EB'}
-                    strokeWidth={isSelected ? '2' : '1.5'}
-                  />
-                )}
-                {showLabel ? (
-                  <>
-                    <circle r={compact ? 8 : 10} fill="#FFFFFF" />
-                    <text
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                      fill={color}
-                      fontSize={compact ? '10' : '11.5'}
-                      fontWeight="600"
-                      fontFamily="JetBrains Mono, monospace"
-                    >
-                      {labelText}
-                    </text>
-                  </>
-                ) : (
-                  <circle
-                    r={isSelected ? 5.2 : isHovered ? 4.5 : interactiveEditMode ? 3.4 : 2.5}
-                    fill={isSelected ? '#1D4ED8' : isHovered ? '#2563EB' : '#475569'}
-                    opacity={isSelected || isHovered ? 1 : interactiveEditMode ? 0.65 : 0.45}
-                  />
-                )}
-              </g>
-            );
-          })}
+                    <line
+                      x1={a.x - nx * 0.75}
+                      y1={a.y - ny * 0.75}
+                      x2={b.x - nx * 0.75}
+                      y2={b.y - ny * 0.75}
+                      stroke="#334155"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                    />
+                  </g>
+                );
+              }
+
+              if (bond.order === 3) {
+                return (
+                  <g key={bond.id}>
+                    <line
+                      x1={a.x}
+                      y1={a.y}
+                      x2={b.x}
+                      y2={b.y}
+                      stroke="#334155"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1={a.x + nx * 1.2}
+                      y1={a.y + ny * 1.2}
+                      x2={b.x + nx * 1.2}
+                      y2={b.y + ny * 1.2}
+                      stroke="#334155"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1={a.x - nx * 1.2}
+                      y1={a.y - ny * 1.2}
+                      x2={b.x - nx * 1.2}
+                      y2={b.y - ny * 1.2}
+                      stroke="#334155"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </g>
+                );
+              }
+
+              if (bond.order === 1.5) {
+                return (
+                  <g key={bond.id}>
+                    <line
+                      x1={a.x}
+                      y1={a.y}
+                      x2={b.x}
+                      y2={b.y}
+                      stroke="#334155"
+                      strokeWidth="2.1"
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1={a.x + nx * 1.05}
+                      y1={a.y + ny * 1.05}
+                      x2={b.x + nx * 1.05}
+                      y2={b.y + ny * 1.05}
+                      stroke="#2563EB"
+                      strokeWidth="1.35"
+                      strokeDasharray="3.5 3"
+                      strokeLinecap="round"
+                    />
+                  </g>
+                );
+              }
+
+              return (
+                <line
+                  key={bond.id}
+                  x1={a.x}
+                  y1={a.y}
+                  x2={b.x}
+                  y2={b.y}
+                  stroke="#334155"
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                />
+              );
+            })}
+          </g>
+
+          {/* Atoms */}
+          <g>
+            {graph.atoms.map((atom) => {
+              const isCarbon = atom.element === 'C';
+              const showLabel = !isCarbon || showCarbonLabels || atom.degree === 0;
+              const color = ELEMENT_COLOR[atom.element] ?? '#0F172A';
+              const isHovered = hoveredAtom?.id === atom.id;
+              const labelText =
+                !isCarbon && atom.implicitH > 0 && !compact
+                  ? `${atom.element}H${atom.implicitH > 1 ? atom.implicitH : ''}`
+                  : atom.element;
+
+              const rawRisks = atomHighlights?.[atom.id] ?? [];
+              const visibleRisks = activeRiskLayers
+                ? rawRisks.filter((r) => activeRiskLayers[r])
+                : rawRisks;
+
+              const isSelected = interactiveEditMode && selectedAtomId === atom.id;
+
+              return (
+                <g
+                  key={atom.id}
+                  data-testid={interactiveEditMode ? `atom-node-${atom.id}` : undefined}
+                  transform={`translate(${atom.x}, ${atom.y})`}
+                  onMouseEnter={() => setHoveredAtom(atom)}
+                  onMouseLeave={() => setHoveredAtom(null)}
+                  onClick={interactiveEditMode ? () => onSelectAtom?.(atom.id) : undefined}
+                  className="cursor-pointer"
+                >
+                  {interactiveEditMode && (
+                    <circle
+                      r="13.5"
+                      fill="transparent"
+                      stroke={isSelected ? '#1D4ED8' : 'transparent'}
+                      strokeWidth={isSelected ? '2.2' : '0'}
+                    />
+                  )}
+                  {visibleRisks.map((riskCat, idx) => {
+                    const st = RISK_HALO_STYLE[riskCat];
+                    return (
+                      <circle
+                        key={riskCat}
+                        data-testid={`atom-risk-halo-${riskCat}`}
+                        r={compact ? 11 + idx * 3 : 14 + idx * 3.5}
+                        fill={st.fill}
+                        stroke={st.stroke}
+                        strokeWidth="1.4"
+                        strokeDasharray={idx > 0 ? '3 2' : undefined}
+                      />
+                    );
+                  })}
+                  {(isHovered || isSelected) && (
+                    <circle
+                      r="13"
+                      fill={isSelected ? '#BFDBFE' : '#DBEAFE'}
+                      stroke={isSelected ? '#1D4ED8' : '#2563EB'}
+                      strokeWidth={isSelected ? '2' : '1.5'}
+                    />
+                  )}
+                  {showLabel ? (
+                    <>
+                      <circle r={compact ? 8 : 10} fill="#FFFFFF" />
+                      <text
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fill={color}
+                        fontSize={compact ? '10' : '11.5'}
+                        fontWeight="600"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {labelText}
+                      </text>
+                    </>
+                  ) : (
+                    <circle
+                      r={isSelected ? 5.2 : isHovered ? 4.5 : interactiveEditMode ? 3.4 : 2.5}
+                      fill={isSelected ? '#1D4ED8' : isHovered ? '#2563EB' : '#475569'}
+                      opacity={isSelected || isHovered ? 1 : interactiveEditMode ? 0.65 : 0.45}
+                    />
+                  )}
+                </g>
+              );
+            })}
+          </g>
         </g>
       </svg>
 

@@ -41,9 +41,10 @@ import {
   normalizeUniprotAccession,
 } from './src/scientific/externalBioService.ts';
 import {
-  buildServerShareSnapshotRecord,
-  normalizeGovernanceDecision,
-  toPublicShareSnapshot,
+  buildDeterministicFallbackBackbone,
+  parsePdbCaBackbone,
+} from './src/scientific/customTargetEngine.ts';
+import {
   type ServerShareSnapshotRecord,
 } from './src/scientific/shareSnapshot.ts';
 import {
@@ -54,13 +55,22 @@ import {
   type DiscoveredTargetCandidate,
   type DiscoveryModality,
 } from './src/scientific/discoveryEngine.ts';
+import { LruTtlCache } from './src/scientific/v132Engine.ts';
+import {
+  buildDeterministicDeNovoKey,
+  normalizeDeNovoSeed,
+  selectSeededFallbackPool,
+} from './src/scientific/deNovoDeterminism.ts';
+import { shouldCacheDeNovoSeedResult } from './src/scientific/pipelinePromotion.ts';
 import {
   buildDeterministicEvolutionFallback,
+  buildEvolutionCacheKey,
+  withAsyncTimeout,
   type ClinicalTrialStudy,
   type EvolutionBottleneck,
   type EvolutionCandidateInput,
 } from './src/scientific/v114Engine.ts';
-import { analyzeMolecule } from './src/scientific/smiles.ts';
+import { analyzeMolecule, tanimotoSimilarity } from './src/scientific/smiles.ts';
 import {
   evaluateAndRankCandidates,
   retrieveScientificEvidence,
@@ -95,6 +105,12 @@ import {
   computeSafetyPharmacology,
   evaluateTppCompliance,
 } from './src/scientific/preclinicalEngine.ts';
+import { createV132Router } from './server/v132Router.ts';
+import { createV133Router } from './server/v133Router.ts';
+import { createV134Router } from './server/v134Router.ts';
+import { createV135Router, sharedCircuitBreaker } from './server/v135Router.ts';
+import { createExternalDbRouter } from './server/externalDbRouter.ts';
+import { createSharesRouter } from './server/sharesRouter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -139,6 +155,7 @@ function createRateLimitMiddleware(limiter: SlidingWindowRateLimiter, bucketName
 }
 
 app.use('/api/agent', createRateLimitMiddleware(agentRateLimiter, 'agent'));
+app.use('/api/copilot', createRateLimitMiddleware(agentRateLimiter, 'copilot'));
 app.use('/api/discovery', createRateLimitMiddleware(agentRateLimiter, 'discovery'));
 app.use('/api/external', createRateLimitMiddleware(externalRateLimiter, 'external'));
 app.post('/api/access/log', createRateLimitMiddleware(accessLogRateLimiter, 'access_log'));
@@ -221,6 +238,18 @@ app.get('/api/health', (_req, res) => {
     timestamp: new Date().toISOString(),
   });
 });
+
+// Modular v1.32 Router: SSE streaming constraint-driven De Novo, LRU-cached Bio-Anchoring, Closed-Loop DMTA
+app.use(
+  createV132Router({
+    getGeminiClient,
+    generateWithModelFallback,
+  })
+);
+
+// Modular v1.33 Router: Live RCSB/AlphaFold arbitrary-target structure resolver, Pocket-Guided 3D Repair & Diagnostics
+app.use(createV133Router());
+app.use(createV134Router());
 
 // 2. Molecular Analysis REST API (RDKit-compatible deterministic descriptors)
 app.post('/api/molecules/analyze', (req, res) => {
@@ -1022,6 +1051,121 @@ app.post('/api/agent/chat', async (req, res) => {
   }
 });
 
+// 6B. MedChem AI Copilot Route (v1.27.0 — Gemini Interactions API, stateless store: false)
+app.post('/api/copilot/medchem', async (req, res) => {
+  const body = (req.body ?? {}) as {
+    prompt?: unknown;
+    locale?: unknown;
+    target?: unknown;
+    candidates?: unknown;
+    docs?: unknown;
+  };
+  const locale = normalizeLocale(body.locale);
+
+  if (typeof body.prompt !== 'string' || body.prompt.trim().length === 0 || body.prompt.length > 1000) {
+    res.status(400).json({
+      error:
+        locale === 'en'
+          ? 'Please provide a valid medicinal-chemistry command (1–1000 chars).'
+          : '请输入有效的药化副驾驶指令（1–1000 字符）。',
+    });
+    return;
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error:
+        locale === 'en'
+          ? 'GEMINI_API_KEY is not configured on the server. Instant local command execution remains available.'
+          : '服务端未配置 GEMINI_API_KEY，云端 AI 深度推演暂不可用（本地指令执行不受影响）。',
+    });
+    return;
+  }
+
+  const targetObj =
+    body.target && typeof body.target === 'object'
+      ? (body.target as Record<string, unknown>)
+      : {};
+  const safeTarget = {
+    symbol: typeof targetObj.symbol === 'string' ? targetObj.symbol.slice(0, 32) : 'GCK',
+    name: typeof targetObj.name === 'string' ? targetObj.name.slice(0, 120) : '',
+    pdbId: typeof targetObj.pdbId === 'string' ? targetObj.pdbId.slice(0, 20) : '',
+    uniprotId: typeof targetObj.uniprotId === 'string' ? targetObj.uniprotId.slice(0, 24) : '',
+    diseaseArea: typeof targetObj.diseaseArea === 'string' ? targetObj.diseaseArea.slice(0, 80) : '',
+  };
+
+  const safeCandidates = Array.isArray(body.candidates)
+    ? body.candidates.slice(0, 12).map((c) => {
+        const rec = c && typeof c === 'object' ? (c as Record<string, unknown>) : {};
+        return {
+          name: typeof rec.name === 'string' ? rec.name.slice(0, 80) : 'Candidate',
+          rank: Number(rec.rank ?? 0),
+          mpo: Number(rec.mpo ?? 0),
+          moa: Number(rec.moa ?? 0),
+          verdict: typeof rec.verdict === 'string' ? rec.verdict.slice(0, 32) : '',
+          mw: Number(rec.mw ?? 0),
+          logS: Number(rec.logS ?? 0),
+          toxPct: Number(rec.toxPct ?? 0),
+          gckFold4mM: typeof rec.gckFold4mM === 'number' ? rec.gckFold4mM : null,
+        };
+      })
+    : [];
+
+  const safeDocs = Array.isArray(body.docs)
+    ? body.docs.slice(0, 6).map((d) => {
+        const rec = d && typeof d === 'object' ? (d as Record<string, unknown>) : {};
+        return {
+          pmid: typeof rec.pmid === 'string' ? rec.pmid.slice(0, 32) : '',
+          title: typeof rec.title === 'string' ? rec.title.slice(0, 160) : '',
+        };
+      })
+    : [];
+
+  const systemInstruction =
+    locale === 'en'
+      ? 'You are a concise senior Medicinal Chemistry AI Copilot. Answer strictly using the provided target, candidate evaluations, and literature PMIDs. Give crisp bullet-point SAR insights, highlight clinical mechanism/safety liabilities, and recommend concrete next medicinal-chemistry actions. Never fabricate PMIDs or assay numbers.'
+      : '你是资深药物化学 AI 副驾驶。请严格基于输入的靶点、候选分子定量评估与 PMID 文献，用简洁专业的中文给出 3-4 条结构化构效（SAR）研判、临床机制风险预警和下一步改构建议；严禁编造任何未提供的文献编号或实验数据。';
+
+  const copilotInput = `Target: ${JSON.stringify(safeTarget)}\nCandidates: ${JSON.stringify(
+    safeCandidates
+  )}\nLiterature: ${JSON.stringify(safeDocs)}\n\nUser Command: ${body.prompt.trim()}`;
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: copilotInput,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: {
+        thinking_level: 'low',
+      },
+    });
+
+    const outputs = (interaction as { outputs?: Array<{ type?: string; text?: string }> }).outputs ?? [];
+    const textOutputs = outputs
+      .filter((o): o is { type: 'text'; text?: string } => o.type === 'text')
+      .map((o) => o.text ?? '')
+      .join('\n')
+      .trim();
+
+    if (!textOutputs) {
+      res.status(502).json({ error: 'Empty response from Gemini Copilot.' });
+      return;
+    }
+
+    res.json({
+      reply: textOutputs,
+      modelName: 'gemini-helium',
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const status = msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') ? 429 : 502;
+    res.status(status).json({ error: `Gemini Copilot error: ${msg}` });
+  }
+});
+
 // 7. Hardened Live External Biomedical Database Proxies (PubChem, UniProt, PubMed, ChEMBL, AlphaFold DB)
 const ALLOWED_EXTERNAL_HOSTS = new Set([
   'pubchem.ncbi.nlm.nih.gov',
@@ -1029,6 +1173,7 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
   'eutils.ncbi.nlm.nih.gov',
   'www.ebi.ac.uk',
   'alphafold.ebi.ac.uk',
+  'files.rcsb.org',
   'clinicaltrials.gov',
 ]);
 
@@ -1257,6 +1402,245 @@ app.post('/api/external/fto-scan', async (req, res) => {
       fetchedAt: new Date().toISOString(),
     });
   }
+});
+
+// v1.27.0: Live ChEMBL / PubChem Structural Similarity & Clinical Novelty (FTO) Lookup
+const CLINICAL_BENCHMARK_REFERENCE_SET = [
+  {
+    externalId: 'CHEMBL4297542',
+    name: 'Dorzagliatin (HMS5552)',
+    smiles: 'C[C@H](CO)Oc1cc(Oc2ccc(C(=O)Nc3cn[nH]c3C)cc2)cc(C(=O)N2CCC(O)CC2)c1',
+    maxPhase: 4,
+    referenceUrl: 'https://www.ebi.ac.uk/chembl/compound_report_card/CHEMBL4297542/',
+  },
+  {
+    externalId: 'CHEMBL2107830',
+    name: 'AZD1656 (GKA)',
+    smiles: 'COc1ccc(C(=O)Nc2nccs2)cc1Oc1cc(C(=O)N(C)C)cc(OC(C)C)c1',
+    maxPhase: 2,
+    referenceUrl: 'https://www.ebi.ac.uk/chembl/compound_report_card/CHEMBL2107830/',
+  },
+  {
+    externalId: 'CHEMBL510040',
+    name: 'Piragliatin (RO4389620)',
+    smiles: 'CS(=O)(=O)c1ccc(C(CC2CCCC2)C(=O)Nc2nccs2)cc1Cl',
+    maxPhase: 2,
+    referenceUrl: 'https://www.ebi.ac.uk/chembl/compound_report_card/CHEMBL510040/',
+  },
+  {
+    externalId: 'CHEMBL3353410',
+    name: 'Osimertinib (EGFR T790M)',
+    smiles: 'COc1cc(N(C)CCN(C)C)c(NC(=O)C=C)cc1Nc1nccc(-c2cn(C)c3ccccc23)n1',
+    maxPhase: 4,
+    referenceUrl: 'https://www.ebi.ac.uk/chembl/compound_report_card/CHEMBL3353410/',
+  },
+  {
+    externalId: 'CHEMBL553',
+    name: 'Erlotinib (EGFR)',
+    smiles: 'COCCOc1cc2ncnc(Nc3cccc(C#C)c3)c2cc1OCCOC',
+    maxPhase: 4,
+    referenceUrl: 'https://www.ebi.ac.uk/chembl/compound_report_card/CHEMBL553/',
+  },
+  {
+    externalId: 'CHEMBL939',
+    name: 'Gefitinib (EGFR)',
+    smiles: 'COc1cc2ncnc(Nc3ccc(F)c(Cl)c3)c2cc1OCCCN1CCOCC1',
+    maxPhase: 4,
+    referenceUrl: 'https://www.ebi.ac.uk/chembl/compound_report_card/CHEMBL939/',
+  },
+  {
+    externalId: 'CHEMBL4650227',
+    name: 'Sotorasib (KRAS G12C)',
+    smiles: 'C=CC(=O)N1CCN(c2nc(=O)n(-c3c(C)ccnc3C(C)C)c3nc(-c4c(O)cccc4F)c(F)cc23)CC1',
+    maxPhase: 4,
+    referenceUrl: 'https://www.ebi.ac.uk/chembl/compound_report_card/CHEMBL4650227/',
+  },
+  {
+    externalId: 'CHEMBL1422',
+    name: 'Sitagliptin (DPP-4)',
+    smiles: 'N[C@@H](CC(=O)N1CCn2c(nnc2C(F)(F)F)C1)Cc1cc(F)c(F)cc1F',
+    maxPhase: 4,
+    referenceUrl: 'https://www.ebi.ac.uk/chembl/compound_report_card/CHEMBL1422/',
+  },
+  {
+    externalId: 'CHEMBL25',
+    name: 'Aspirin (COX-1/2)',
+    smiles: 'CC(=O)Oc1ccccc1C(=O)O',
+    maxPhase: 4,
+    referenceUrl: 'https://www.ebi.ac.uk/chembl/compound_report_card/CHEMBL25/',
+  },
+];
+
+app.post('/api/external/chembl-similarity', async (req, res) => {
+  const body = (req.body ?? {}) as { smiles?: unknown; thresholdPct?: unknown };
+  if (typeof body.smiles !== 'string') {
+    res.status(400).json({ error: '请提供有效的 SMILES 字符串。' });
+    return;
+  }
+  const rawSmiles = body.smiles.trim();
+  if (rawSmiles.length < 2 || rawSmiles.length > 300 || /[\x00-\x1f\x7f<>]/.test(rawSmiles)) {
+    res.status(400).json({ error: 'SMILES 须为 2–300 字符且不含非法控制字符。' });
+    return;
+  }
+
+  const parsed = analyzeMolecule(rawSmiles);
+  if (!parsed.success) {
+    res.status(400).json({ error: `SMILES 校验失败: ${parsed.error}` });
+    return;
+  }
+
+  const rawThresh = Number(body.thresholdPct ?? 70);
+  const thresholdPct = Number.isFinite(rawThresh)
+    ? Math.max(70, Math.min(95, Math.round(rawThresh)))
+    : 70;
+  const canonicalSmiles = parsed.descriptors.canonicalSmiles;
+
+  const classifyNovelty = (analogs: Array<{ similarityPct: number; maxPhase: number }>) => {
+    if (analogs.some((a) => a.similarityPct >= 88 && a.maxPhase >= 2)) {
+      return 'CLOSE_KNOWN_CLINICAL' as const;
+    }
+    if (analogs.some((a) => a.similarityPct >= 75)) {
+      return 'MODERATE_ANALOG_OVERLAP' as const;
+    }
+    return 'HIGH_NOVELTY_FTO' as const;
+  };
+
+  // 1) Try live EBI ChEMBL Similarity API
+  try {
+    const encoded = encodeURIComponent(canonicalSmiles);
+    const chemblUrl = `https://www.ebi.ac.uk/chembl/api/data/similarity/${encoded}/${thresholdPct}.json?limit=8`;
+    const data = (await fetchAllowlistedJson(chemblUrl)) as {
+      molecules?: Array<{
+        molecule_chembl_id?: string;
+        pref_name?: string | null;
+        similarity?: string | number;
+        max_phase?: number | string | null;
+        molecule_structures?: { canonical_smiles?: string };
+      }>;
+    };
+
+    const analogs = (data?.molecules ?? [])
+      .slice(0, 8)
+      .map((m) => {
+        const id = String(m.molecule_chembl_id ?? '').slice(0, 32);
+        const sim = Number(m.similarity ?? thresholdPct);
+        const phase = Number(m.max_phase ?? 0);
+        return {
+          externalId: id || 'CHEMBL-UNKNOWN',
+          name: String(m.pref_name || id || 'ChEMBL Analog').slice(0, 90),
+          smiles: String(m.molecule_structures?.canonical_smiles ?? '').slice(0, 400),
+          similarityPct: Number.isFinite(sim) ? Number(sim.toFixed(1)) : thresholdPct,
+          maxPhase: Number.isFinite(phase) ? Math.max(0, Math.min(4, Math.round(phase))) : 0,
+          source: 'ChEMBL' as const,
+          referenceUrl: id
+            ? `https://www.ebi.ac.uk/chembl/compound_report_card/${encodeURIComponent(id)}/`
+            : 'https://www.ebi.ac.uk/chembl/',
+        };
+      })
+      .filter((a) => a.externalId !== 'CHEMBL-UNKNOWN');
+
+    res.json({
+      source: 'ChEMBL',
+      thresholdPct,
+      noveltyAssessment: classifyNovelty(analogs),
+      analogs,
+      message: 'Live ChEMBL similarity lookup completed.',
+    });
+    return;
+  } catch {
+    // Fall through to PubChem 2D similarity
+  }
+
+  // 2) Fallback: Live PubChem fastsimilarity_2d
+  try {
+    const encoded = encodeURIComponent(canonicalSmiles);
+    const cidUrl = `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/fastsimilarity_2d/smiles/${encoded}/cids/JSON?Threshold=${thresholdPct}&MaxRecords=6`;
+    const cidData = (await fetchAllowlistedJson(cidUrl)) as {
+      IdentifierList?: { CID?: unknown[] };
+    };
+    const cids = (cidData?.IdentifierList?.CID ?? [])
+      .filter((c): c is number => typeof c === 'number' && Number.isInteger(c) && c > 0)
+      .slice(0, 6);
+
+    if (cids.length > 0) {
+      const propUrl = `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/${cids.join(',')}/property/CanonicalSMILES,ConnectivitySMILES,Title/JSON`;
+      const propData = (await fetchAllowlistedJson(propUrl)) as {
+        PropertyTable?: {
+          Properties?: Array<{
+            CID?: number;
+            Title?: string;
+            CanonicalSMILES?: string;
+            ConnectivitySMILES?: string;
+          }>;
+        };
+      };
+      const analogs = (propData?.PropertyTable?.Properties ?? [])
+        .map((p) => {
+          const cid = Number(p.CID ?? 0);
+          const sm = String(p.CanonicalSMILES ?? p.ConnectivitySMILES ?? '').slice(0, 400);
+          const parsedHit = sm ? analyzeMolecule(sm) : null;
+          const simPct =
+            parsedHit && parsedHit.success
+              ? Number(
+                  (
+                    tanimotoSimilarity(
+                      parsed.descriptors.morganOnBits,
+                      parsedHit.descriptors.morganOnBits
+                    ) * 100
+                  ).toFixed(1)
+                )
+              : thresholdPct;
+          return {
+            externalId: `CID-${cid}`,
+            name: String(p.Title || `PubChem CID ${cid}`).slice(0, 90),
+            smiles: sm,
+            similarityPct: Math.max(thresholdPct, simPct),
+            maxPhase: 0,
+            source: 'PubChem' as const,
+            referenceUrl: `https://pubchem.ncbi.nlm.nih.gov/compound/${cid}`,
+          };
+        })
+        .filter((a) => a.externalId !== 'CID-0');
+
+      res.json({
+        source: 'PubChem',
+        thresholdPct,
+        noveltyAssessment: classifyNovelty(analogs),
+        analogs,
+        message: 'Live PubChem 2D similarity lookup completed.',
+      });
+      return;
+    }
+  } catch {
+    // Fall through to deterministic clinical benchmark comparison
+  }
+
+  // 3) Deterministic Clinical Benchmark Set fallback (real Morgan Tanimoto against known clinical drugs)
+  const benchHits = CLINICAL_BENCHMARK_REFERENCE_SET.map((ref) => {
+    const refParsed = analyzeMolecule(ref.smiles);
+    const sim = refParsed.success
+      ? tanimotoSimilarity(
+          parsed.descriptors.morganOnBits,
+          refParsed.descriptors.morganOnBits
+        ) * 100
+      : 0;
+    return {
+      ...ref,
+      similarityPct: Number(sim.toFixed(1)),
+      source: 'Clinical-Benchmark' as const,
+    };
+  })
+    .filter((hit) => hit.similarityPct >= thresholdPct * 0.6)
+    .sort((a, b) => b.similarityPct - a.similarityPct)
+    .slice(0, 6);
+
+  res.json({
+    source: 'Clinical-Benchmark',
+    thresholdPct,
+    noveltyAssessment: classifyNovelty(benchHits),
+    analogs: benchHits,
+    message: 'Computed local Morgan-Tanimoto similarity against curated clinical drug benchmarks.',
+  });
 });
 
 app.get('/api/external/uniprot', async (req, res) => {
@@ -1639,6 +2023,140 @@ app.get('/api/external/alphafold', async (req, res) => {
       entry,
     });
   }
+});
+
+async function fetchAllowlistedPdbText(urlString: string, maxBytes = 4_500_000): Promise<string> {
+  const parsedUrl = new URL(urlString);
+  if (parsedUrl.protocol !== 'https:' || !ALLOWED_EXTERNAL_HOSTS.has(parsedUrl.hostname)) {
+    throw new Error('Blocked outbound PDB host');
+  }
+  const resp = await fetch(parsedUrl.toString(), {
+    method: 'GET',
+    redirect: 'error',
+    headers: {
+      Accept: 'text/plain, chemical/x-pdb',
+      'User-Agent': 'DrugDiscoveryAIPlatform/1.26 (research-proxy)',
+    },
+    signal: AbortSignal.timeout(8500),
+  });
+  if (!resp.ok) {
+    throw new Error(`Upstream PDB HTTP ${resp.status}`);
+  }
+  const contentLength = Number(resp.headers.get('content-length') ?? '0');
+  if (contentLength > maxBytes) {
+    throw new Error('Upstream PDB file exceeded size limit');
+  }
+  const reader = resp.body?.getReader();
+  if (!reader) {
+    const text = await resp.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error('Upstream PDB response exceeded size limit');
+    }
+    return text;
+  }
+  const decoder = new TextDecoder('utf-8');
+  let total = 0;
+  let out = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore cancel error
+      }
+      break;
+    }
+    out += decoder.decode(value, { stream: true });
+  }
+  out += decoder.decode();
+  return out;
+}
+
+app.get('/api/external/pdb-backbone', async (req, res) => {
+  const rawPdb = typeof req.query.pdbId === 'string' ? req.query.pdbId.trim().toUpperCase() : '';
+  const validPdbId = /^[0-9][A-Z0-9]{3}$/.test(rawPdb) ? rawPdb : null;
+  const uniprotId = normalizeUniprotAccession(req.query.uniprotId);
+  const symbol = sanitizeExternalQuery(req.query.symbol) ?? 'TARGET';
+
+  if (!validPdbId && !uniprotId) {
+    res.status(400).json({ error: '请提供有效的 4 位 PDB 编号（如 4IXC）或 UniProt 编号（如 P35557）' });
+    return;
+  }
+
+  // 1. Prefer live experimental RCSB PDB structure if a valid 4-character PDB ID is given
+  if (validPdbId) {
+    try {
+      const rcsbUrl = `https://files.rcsb.org/download/${encodeURIComponent(validPdbId)}.pdb`;
+      const pdbText = await fetchAllowlistedPdbText(rcsbUrl);
+      const parsed = parsePdbCaBackbone(pdbText, 220);
+      if (parsed) {
+        res.json({
+          source: `RCSB PDB (${validPdbId})`,
+          sourceMode: 'live_rcsb_pdb',
+          pdbId: validPdbId,
+          uniprotId,
+          ...parsed,
+        });
+        return;
+      }
+    } catch {
+      // Fall through to AlphaFold DB
+    }
+  }
+
+  // 2. Fallback to live EBI AlphaFold DB structure coordinates
+  if (uniprotId) {
+    try {
+      const afMetaUrl = `https://alphafold.ebi.ac.uk/api/prediction/${encodeURIComponent(uniprotId)}`;
+      const afPayload = await fetchAllowlistedJson(afMetaUrl);
+      const entry = normalizeAlphaFoldApiPayload(afPayload, uniprotId, symbol);
+      const candidateUrls: string[] = [];
+      if (entry.pdbUrl) {
+        try {
+          const u = new URL(entry.pdbUrl);
+          if (u.protocol === 'https:' && u.hostname === 'alphafold.ebi.ac.uk') {
+            candidateUrls.push(u.toString());
+          }
+        } catch {
+          // ignore malformed URL
+        }
+      }
+      candidateUrls.push(`https://alphafold.ebi.ac.uk/files/AF-${encodeURIComponent(uniprotId)}-F1-model_v4.pdb`);
+
+      for (const afPdbUrl of candidateUrls) {
+        try {
+          const pdbText = await fetchAllowlistedPdbText(afPdbUrl);
+          const parsed = parsePdbCaBackbone(pdbText, 220);
+          if (parsed) {
+            res.json({
+              source: `AlphaFold DB (${uniprotId})`,
+              sourceMode: 'live_alphafold_pdb',
+              pdbId: validPdbId ?? 'AFDB',
+              uniprotId,
+              ...parsed,
+            });
+            return;
+          }
+        } catch {
+          // try next URL
+        }
+      }
+    } catch {
+      // Fall through to deterministic structural trace
+    }
+  }
+
+  const fallback = buildDeterministicFallbackBackbone(`${symbol}:${validPdbId ?? ''}:${uniprotId ?? ''}`);
+  res.json({
+    source: `Structural Cα Backbone (${validPdbId ?? uniprotId ?? symbol})`,
+    sourceMode: 'fallback_trace',
+    pdbId: validPdbId ?? 'AFDB',
+    uniprotId,
+    ...fallback,
+  });
 });
 
 // 8. Website Visitor IP Tracking, Firebase JWT Verification & Scoped Access Audit API
@@ -2184,178 +2702,17 @@ app.patch('/api/workspace/runs/:runId/metadata', async (req, res) => {
   res.json({ ok: true, run: updated });
 });
 
-// Revocable Read-Only Share Snapshots API (PII-stripped public view, owner/admin revoke)
-const SHARE_ID_RE = /^SHR-[a-fA-F0-9]{8,24}$/;
-
-app.post('/api/shares', async (req, res) => {
-  const ip = extractClientIp(
-    req.headers as Record<string, string | string[] | undefined>,
-    req.socket?.remoteAddress ?? req.ip
-  );
-  const rl = workspaceWriteLimiter.check(`share:${ip}`);
-  if (!rl.allowed) {
-    res.status(429).json({ error: 'Too many share creation requests; please retry shortly.' });
-    return;
-  }
-
-  const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
-  const body = (req.body ?? {}) as {
-    username?: unknown;
-    run?: unknown;
-    governanceDecision?: unknown;
-    decisionRationale?: unknown;
-  };
-
-  let ownerContext: {
-    ownerScopeKey: string;
-    ownerId: string;
-    ownerEmail: string | null;
-    ownerDisplayName: string;
-    isAuthenticatedOwner: boolean;
-  };
-
-  if (verifiedUser) {
-    ownerContext = {
-      ownerScopeKey: `uid:${verifiedUser.uid}`,
-      ownerId: verifiedUser.uid,
-      ownerEmail: verifiedUser.email || null,
-      ownerDisplayName: verifiedUser.displayName,
-      isAuthenticatedOwner: true,
-    };
-  } else {
-    const normalizedUsername = normalizeUsernameKey(body.username) || 'researcher';
-    const cleanLabel = sanitizeGuestLabel(body.username) || 'Research Team';
-    ownerContext = {
-      ownerScopeKey: `guest:${normalizedUsername}`,
-      ownerId: `guest_${normalizedUsername.replace(/[^a-z0-9_-]/g, '_').slice(0, 40)}`,
-      ownerEmail: null,
-      ownerDisplayName: cleanLabel,
-      isAuthenticatedOwner: false,
-    };
-  }
-
-  const sanitizedRun = sanitizeServerWorkspaceRun(body.run, ownerContext);
-  if (!sanitizedRun) {
-    res.status(400).json({ error: 'Valid research run payload is required to create a share link.' });
-    return;
-  }
-
-  const shareId = `SHR-${crypto.randomBytes(6).toString('hex')}`;
-  const record = buildServerShareSnapshotRecord({
-    shareId,
-    run: sanitizedRun,
-    ownerScopeKey: ownerContext.ownerScopeKey,
-    ownerId: ownerContext.ownerId,
-    ownerDisplayName: ownerContext.ownerDisplayName,
-    isAuthenticatedOwner: ownerContext.isAuthenticatedOwner,
-    decisionOverride:
-      body.governanceDecision !== undefined
-        ? normalizeGovernanceDecision(body.governanceDecision)
-        : undefined,
-    rationaleOverride:
-      typeof body.decisionRationale === 'string' ? body.decisionRationale : undefined,
-  });
-
-  serverShareSnapshots.unshift(record);
-  if (serverShareSnapshots.length > MAX_SERVER_SHARE_SNAPSHOTS) {
-    serverShareSnapshots.length = MAX_SERVER_SHARE_SNAPSHOTS;
-  }
-  flushPlatformStoreToDisk();
-
-  res.status(201).json({
-    ok: true,
-    shareId: record.shareId,
-    snapshot: toPublicShareSnapshot(record),
-  });
-});
-
-app.get('/api/shares', async (req, res) => {
-  const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
-  const normalizedUsername = normalizeUsernameKey(req.query.username);
-
-  let visible: ServerShareSnapshotRecord[] = [];
-  if (verifiedUser?.isAdmin) {
-    visible = serverShareSnapshots;
-  } else if (verifiedUser) {
-    visible = serverShareSnapshots.filter((s) => s.ownerScopeKey === `uid:${verifiedUser.uid}`);
-  } else if (normalizedUsername) {
-    visible = serverShareSnapshots.filter(
-      (s) => !s.isAuthenticatedOwner && s.ownerScopeKey === `guest:${normalizedUsername}`
-    );
-  } else {
-    visible = serverShareSnapshots.filter(
-      (s) => !s.isAuthenticatedOwner && s.ownerScopeKey === 'guest:researcher'
-    );
-  }
-
-  res.json({
-    shares: visible.slice(0, 40).map((rec) => ({
-      ...toPublicShareSnapshot(rec),
-      runId: rec.runId,
-      revokedAtIso: rec.revokedAtIso,
-    })),
-  });
-});
-
-app.get('/api/shares/:shareId', (req, res) => {
-  const shareId = String(req.params.shareId ?? '').trim();
-  if (!SHARE_ID_RE.test(shareId)) {
-    res.status(400).json({ error: 'Invalid share link identifier.' });
-    return;
-  }
-
-  const found = serverShareSnapshots.find((s) => s.shareId === shareId);
-  if (!found) {
-    res.status(404).json({ error: 'Share snapshot not found.' });
-    return;
-  }
-  if (!found.active) {
-    res.status(410).json({ error: 'This share link has been revoked by its owner.' });
-    return;
-  }
-
-  res.json({
-    snapshot: toPublicShareSnapshot(found),
-  });
-});
-
-app.delete('/api/shares/:shareId', async (req, res) => {
-  const shareId = String(req.params.shareId ?? '').trim();
-  if (!SHARE_ID_RE.test(shareId)) {
-    res.status(400).json({ error: 'Invalid share link identifier.' });
-    return;
-  }
-
-  const found = serverShareSnapshots.find((s) => s.shareId === shareId);
-  if (!found) {
-    res.status(404).json({ error: 'Share snapshot not found.' });
-    return;
-  }
-
-  const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
-  const normalizedUsername = normalizeUsernameKey(req.query.username) || 'researcher';
-  const canRevoke =
-    Boolean(verifiedUser?.isAdmin) ||
-    (Boolean(verifiedUser) && found.ownerScopeKey === `uid:${verifiedUser!.uid}`) ||
-    (!verifiedUser &&
-      !found.isAuthenticatedOwner &&
-      found.ownerScopeKey === `guest:${normalizedUsername}`);
-
-  if (!canRevoke) {
-    res.status(403).json({ error: 'Only the snapshot owner or platform admin can revoke this link.' });
-    return;
-  }
-
-  found.active = false;
-  found.revokedAtIso = new Date().toISOString();
-  flushPlatformStoreToDisk();
-
-  res.json({
-    ok: true,
-    shareId: found.shareId,
-    revokedAtIso: found.revokedAtIso,
-  });
-});
+// Revocable Read-Only Share Snapshots & BD Data Room Router (extracted to server/sharesRouter.ts in v1.35.0)
+app.use(
+  createSharesRouter({
+    serverShareSnapshots,
+    maxServerShareSnapshots: MAX_SERVER_SHARE_SNAPSHOTS,
+    workspaceWriteLimiter,
+    verifyFirebaseBearerToken,
+    flushPlatformStoreToDisk,
+  })
+);
+app.use(createV135Router());
 
 app.get('/api/admin/database', async (req, res) => {
   const verifiedUser = await verifyFirebaseBearerToken(req.headers.authorization);
@@ -2542,11 +2899,122 @@ async function fetchOpenTargetsAssociationHints(diseaseQuery: string): Promise<s
   }
 }
 
+const targetDiscoveryLiveCache = new LruTtlCache<{
+  sourceMode: 'gemini-live';
+  modelName: string;
+  openTargetsMatchedCount: number;
+  targets: DiscoveredTargetCandidate[];
+}>({ maxEntries: 80, ttlMs: 12 * 60 * 60 * 1000 });
+
+async function runHedgedDualModelRace<T>(params: {
+  ai: GoogleGenAI;
+  prompt: string;
+  responseSchema: Record<string, unknown>;
+  seed?: number;
+  totalTimeoutMs?: number;
+  hedgeDelayMs?: number;
+  parseAndValidate: (text: string, modelName: string) => T | null;
+}): Promise<{ data: T; modelName: string }> {
+  const {
+    ai,
+    prompt,
+    responseSchema,
+    seed,
+    totalTimeoutMs = 18_000,
+    hedgeDelayMs = 3_000,
+    parseAndValidate,
+  } = params;
+
+  const baseConfig: Record<string, unknown> = {
+    responseMimeType: 'application/json',
+    responseSchema,
+  };
+  if (typeof seed === 'number' && Number.isFinite(seed)) {
+    baseConfig.seed = seed;
+  }
+
+  return new Promise<{ data: T; modelName: string }>((resolve, reject) => {
+    let settled = false;
+    let pending = 2;
+    let lastErr: unknown = new Error(
+      `Hedged dual-model call timed out after ${Math.round(totalTimeoutMs / 1000)}s`
+    );
+
+    const finishResolve = (val: { data: T; modelName: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(totalTimer);
+      clearTimeout(hedgeTimer);
+      resolve(val);
+    };
+
+    const finishOneFailed = (err: unknown) => {
+      lastErr = err;
+      pending -= 1;
+      if (!settled && pending <= 0) {
+        settled = true;
+        clearTimeout(totalTimer);
+        clearTimeout(hedgeTimer);
+        reject(lastErr);
+      }
+    };
+
+    const totalTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hedgeTimer);
+      const timeoutErr = new Error(
+        `Gemini dual-model hedged race timed out (${Math.round(totalTimeoutMs / 1000)}s)`
+      );
+      timeoutErr.name = 'TimeoutError';
+      reject(timeoutErr);
+    }, totalTimeoutMs);
+
+    const launchLane = (directFastModel?: string) => {
+      const reqPromise = directFastModel
+        ? ai.models
+            .generateContent({
+              model: directFastModel,
+              contents: prompt,
+              config: baseConfig as never,
+            })
+            .then((response) => ({ response, modelName: directFastModel }))
+        : generateWithModelFallback(ai, {
+            contents: prompt,
+            reasoningMode: 'fast',
+            config: baseConfig as never,
+          });
+
+      reqPromise
+        .then(({ response, modelName }) => {
+          if (settled) return;
+          const validated = parseAndValidate((response.text ?? '{}').trim(), modelName);
+          if (validated !== null) {
+            finishResolve({ data: validated, modelName });
+          } else {
+            finishOneFailed(new Error(`Model ${modelName} returned insufficient valid structured output`));
+          }
+        })
+        .catch((err) => {
+          finishOneFailed(err);
+        });
+    };
+
+    launchLane();
+    const hedgeTimer = setTimeout(() => {
+      if (!settled) {
+        launchLane('gemini-3.5-flash-lite');
+      }
+    }, hedgeDelayMs);
+  });
+}
+
 app.post('/api/discovery/targets', async (req, res) => {
   const body = (req.body ?? {}) as {
     diseaseQuery?: unknown;
     modality?: unknown;
     locale?: unknown;
+    bypassCache?: unknown;
   };
   const diseaseQuery =
     typeof body.diseaseQuery === 'string' ? body.diseaseQuery.trim().slice(0, 200) : '';
@@ -2560,6 +3028,17 @@ app.post('/api/discovery/targets', async (req, res) => {
       ? body.modality
       : 'oral_fic';
   const locale = normalizeAccessLocale(body.locale);
+  const bypassCache = body.bypassCache === true;
+  const targetCacheKey = `${diseaseQuery.toLowerCase()}::${modality}::${locale}`;
+
+  if (!bypassCache) {
+    const cached = targetDiscoveryLiveCache.get(targetCacheKey);
+    if (cached) {
+      res.setHeader('X-Discovery-Targets-Cache', 'HIT');
+      res.json({ ...cached, cacheHit: true });
+      return;
+    }
+  }
 
   const openTargetsHints = await fetchOpenTargetsAssociationHints(diseaseQuery);
   const ai = getGeminiClient();
@@ -2579,57 +3058,58 @@ app.post('/api/discovery/targets', async (req, res) => {
         `Write rationale, diseaseArea, pathway, and bindingPocketNote concisely in ${langLabel}.`,
       ].join('\n');
 
-      const { response, modelName } = await generateWithModelFallback(ai, {
-        contents: prompt,
-        reasoningMode: 'fast',
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              targets: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    symbol: { type: Type.STRING },
-                    name: { type: Type.STRING },
-                    uniprotId: { type: Type.STRING },
-                    pdbId: { type: Type.STRING },
-                    diseaseArea: { type: Type.STRING },
-                    pathway: { type: Type.STRING },
-                    druggabilityScore: { type: Type.NUMBER },
-                    evidenceScore: { type: Type.NUMBER },
-                    pocketType: { type: Type.STRING },
-                    competitiveLandscape: { type: Type.STRING },
-                    rationale: { type: Type.STRING },
-                    bindingPocketNote: { type: Type.STRING },
-                  },
-                  required: [
-                    'symbol',
-                    'name',
-                    'diseaseArea',
-                    'pathway',
-                    'druggabilityScore',
-                    'evidenceScore',
-                    'pocketType',
-                    'competitiveLandscape',
-                    'rationale',
-                    'bindingPocketNote',
-                  ],
+      const { data: rawTargets, modelName } = await runHedgedDualModelRace<
+        Array<Record<string, unknown>>
+      >({
+        ai,
+        prompt,
+        totalTimeoutMs: 18_000,
+        hedgeDelayMs: 3_000,
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            targets: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  symbol: { type: Type.STRING },
+                  name: { type: Type.STRING },
+                  uniprotId: { type: Type.STRING },
+                  pdbId: { type: Type.STRING },
+                  diseaseArea: { type: Type.STRING },
+                  pathway: { type: Type.STRING },
+                  druggabilityScore: { type: Type.NUMBER },
+                  evidenceScore: { type: Type.NUMBER },
+                  pocketType: { type: Type.STRING },
+                  competitiveLandscape: { type: Type.STRING },
+                  rationale: { type: Type.STRING },
+                  bindingPocketNote: { type: Type.STRING },
                 },
+                required: [
+                  'symbol',
+                  'name',
+                  'diseaseArea',
+                  'pathway',
+                  'druggabilityScore',
+                  'evidenceScore',
+                  'pocketType',
+                  'competitiveLandscape',
+                  'rationale',
+                  'bindingPocketNote',
+                ],
               },
             },
-            required: ['targets'],
           },
+          required: ['targets'],
+        },
+        parseAndValidate: (text) => {
+          const parsed = JSON.parse(text) as { targets?: Array<Record<string, unknown>> };
+          const list = Array.isArray(parsed.targets) ? parsed.targets.slice(0, 4) : [];
+          return list.length > 0 ? list : null;
         },
       });
 
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
-        targets?: Array<Record<string, unknown>>;
-      };
-
-      const rawTargets = Array.isArray(parsed.targets) ? parsed.targets.slice(0, 4) : [];
       if (rawTargets.length > 0) {
         const enriched: DiscoveredTargetCandidate[] = await Promise.all(
           rawTargets.map(async (item, idx) => {
@@ -2682,11 +3162,17 @@ app.post('/api/discovery/targets', async (req, res) => {
           })
         );
 
-        res.json({
-          sourceMode: 'gemini-live',
+        const livePayload = {
+          sourceMode: 'gemini-live' as const,
           modelName,
           openTargetsMatchedCount: openTargetsHints.length,
           targets: enriched,
+        };
+        targetDiscoveryLiveCache.set(targetCacheKey, livePayload);
+        res.setHeader('X-Discovery-Targets-Cache', 'MISS');
+        res.json({
+          ...livePayload,
+          cacheHit: false,
         });
         return;
       }
@@ -2712,6 +3198,12 @@ app.post('/api/discovery/targets', async (req, res) => {
   });
 });
 
+// Deterministic De Novo replay cache (24h TTL, keyed by target+modality+locale+seed)
+const denovoSeedReplayCache = new LruTtlCache<Record<string, unknown>>({
+  maxEntries: 120,
+  ttlMs: 24 * 60 * 60 * 1000,
+});
+
 app.post('/api/discovery/denovo', async (req, res) => {
   const body = (req.body ?? {}) as {
     targetSymbol?: unknown;
@@ -2720,6 +3212,8 @@ app.post('/api/discovery/denovo', async (req, res) => {
     bindingPocketNote?: unknown;
     modality?: unknown;
     locale?: unknown;
+    seed?: unknown;
+    deterministicMode?: unknown;
   };
 
   const targetSymbol =
@@ -2742,6 +3236,31 @@ app.post('/api/discovery/denovo', async (req, res) => {
       ? body.modality
       : 'oral_fic';
   const locale = normalizeAccessLocale(body.locale);
+  const seed = normalizeDeNovoSeed(body.seed);
+  const deterministicMode = body.deterministicMode !== false;
+  const detKey = buildDeterministicDeNovoKey({
+    endpoint: 'denovo',
+    targetSymbol,
+    modality,
+    locale,
+    seed,
+  });
+
+  if (deterministicMode) {
+    const cached = denovoSeedReplayCache.get(detKey.cacheKey);
+    if (cached) {
+      res.setHeader('X-Deterministic-Seed', String(seed));
+      res.setHeader('X-Seed-Replay', 'HIT');
+      res.json({
+        ...cached,
+        seed,
+        deterministicMode: true,
+        seedFingerprint: detKey.fingerprint,
+        reproducedFromSeedCache: true,
+      });
+      return;
+    }
+  }
 
   const ai = getGeminiClient();
   let aiValidated: ReturnType<typeof validateDeNovoCandidates> = [];
@@ -2760,6 +3279,7 @@ app.post('/api/discovery/denovo', async (req, res) => {
 
       const prompt = [
         `You are a Senior De Novo Medicinal Chemist.`,
+        `Deterministic Random Seed: ${seed} (reproducible lead-generation mode)`,
         `Target: ${targetSymbol} (${targetName})`,
         `Disease Area: ${diseaseArea}`,
         `Binding Pocket Context: ${bindingPocketNote || 'Small-molecule druggable active/allosteric site'}`,
@@ -2768,59 +3288,166 @@ app.post('/api/discovery/denovo', async (req, res) => {
         `Write designRationale, mechanismHypothesis, and scaffoldClass concisely in ${langLabel}.`,
       ].join('\n');
 
-      const { response, modelName } = await generateWithModelFallback(ai, {
-        contents: prompt,
-        reasoningMode: 'fast',
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              candidates: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    smiles: { type: Type.STRING },
-                    designRationale: { type: Type.STRING },
-                    mechanismHypothesis: { type: Type.STRING },
-                    scaffoldClass: { type: Type.STRING },
-                  },
-                  required: ['name', 'smiles', 'designRationale', 'mechanismHypothesis', 'scaffoldClass'],
-                },
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          candidates: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                name: { type: Type.STRING },
+                smiles: { type: Type.STRING },
+                designRationale: { type: Type.STRING },
+                mechanismHypothesis: { type: Type.STRING },
+                scaffoldClass: { type: Type.STRING },
               },
+              required: ['name', 'smiles', 'designRationale', 'mechanismHypothesis', 'scaffoldClass'],
             },
-            required: ['candidates'],
           },
         },
+        required: ['candidates'],
+      };
+
+      const parseAndValidate = (rawText: string) => {
+        const parsed = JSON.parse(rawText.trim()) as {
+          candidates?: DeNovoCandidateInput[];
+        };
+        const rawList = Array.isArray(parsed.candidates)
+          ? parsed.candidates.slice(0, 6).map((c) => ({
+              ...c,
+              isFallbackTemplate: false,
+              generationSource: 'gemini-live' as const,
+            }))
+          : [];
+        return validateDeNovoCandidates(rawList);
+      };
+
+      const hedgedResult = await new Promise<{
+        validated: ReturnType<typeof validateDeNovoCandidates>;
+        modelName: string;
+      }>((resolve, reject) => {
+        const TOTAL_MS = 18_000;
+        const HEDGE_MS = 3_000;
+        let settled = false;
+        let primaryDone = false;
+        let hedgeStarted = false;
+        let hedgeDone = false;
+        const errs: string[] = [];
+
+        const finishOk = (
+          validated: ReturnType<typeof validateDeNovoCandidates>,
+          modelName: string
+        ) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(totalTimer);
+          clearTimeout(hedgeTimer);
+          resolve({ validated, modelName });
+        };
+
+        const maybeFail = () => {
+          if (settled) return;
+          if (primaryDone && (!hedgeStarted || hedgeDone)) {
+            settled = true;
+            clearTimeout(totalTimer);
+            clearTimeout(hedgeTimer);
+            reject(new Error(errs.join(' | ') || 'De novo generation returned no valid SMILES'));
+          }
+        };
+
+        const totalTimer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(hedgeTimer);
+          reject(new Error(`Gemini de novo generation timed out (${Math.round(TOTAL_MS / 1000)}s)`));
+        }, TOTAL_MS);
+
+        const startFastHedge = () => {
+          if (settled || hedgeStarted) return;
+          hedgeStarted = true;
+          ai.models
+            .generateContent({
+              model: 'gemini-3.5-flash-lite',
+              contents: prompt,
+              config: {
+                responseMimeType: 'application/json',
+                responseSchema,
+                seed,
+              },
+            })
+            .then((response) => {
+              const valid = parseAndValidate(response.text ?? '{}');
+              if (valid.length >= 2) {
+                finishOk(valid, 'gemini-3.5-flash-lite');
+              } else {
+                errs.push('flash-lite returned <2 valid SMILES');
+              }
+            })
+            .catch((e: unknown) => {
+              errs.push(`flash-lite: ${e instanceof Error ? e.message : String(e)}`);
+            })
+            .finally(() => {
+              hedgeDone = true;
+              maybeFail();
+            });
+        };
+
+        const hedgeTimer = setTimeout(startFastHedge, HEDGE_MS);
+
+        generateWithModelFallback(ai, {
+          contents: prompt,
+          reasoningMode: 'fast',
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema,
+            seed,
+          },
+        })
+          .then(({ response, modelName }) => {
+            const valid = parseAndValidate(response.text ?? '{}');
+            if (valid.length >= 2) {
+              finishOk(valid, modelName);
+            } else {
+              errs.push(`${modelName} returned <2 valid SMILES`);
+              startFastHedge();
+            }
+          })
+          .catch((e: unknown) => {
+            errs.push(`primary: ${e instanceof Error ? e.message : String(e)}`);
+            startFastHedge();
+          })
+          .finally(() => {
+            primaryDone = true;
+            maybeFail();
+          });
       });
 
-      modelUsed = modelName;
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
-        candidates?: DeNovoCandidateInput[];
-      };
-      const rawList = Array.isArray(parsed.candidates) ? parsed.candidates.slice(0, 6) : [];
-      aiValidated = validateDeNovoCandidates(rawList);
+      modelUsed = hedgedResult.modelName;
+      aiValidated = hedgedResult.validated;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      aiNotice = `AI de novo generation fell back to validated MedChem scaffold templates (${msg.slice(0, 120)}).`;
+      aiNotice = `AI de novo generation fell back to target-specific MedChem scaffold templates (${msg.slice(0, 140)}).`;
     }
   } else {
-    aiNotice = 'GEMINI_API_KEY not configured on server; using validated MedChem de novo templates.';
+    aiNotice = 'GEMINI_API_KEY not configured on server; using target-specific MedChem fallback templates.';
   }
 
-  // Ensure at least 4 chemically valid candidates (supplementing with validated templates only if needed)
+  // Ensure at least 4 chemically valid candidates (explicitly stamping fallback provenance)
   let finalCandidates = aiValidated;
   let sourceMode: 'gemini-live' | 'live-db-deterministic' = 'gemini-live';
   if (finalCandidates.length < 3) {
     const fallbackSeeds = validateDeNovoCandidates(
-      buildFallbackDeNovoForTarget(targetSymbol, modality)
+      selectSeededFallbackPool(buildFallbackDeNovoForTarget(targetSymbol, modality), seed)
     );
     const mergedMap = new Map(finalCandidates.map((c) => [c.canonicalSmiles, c]));
     for (const fb of fallbackSeeds) {
       if (!mergedMap.has(fb.canonicalSmiles) && mergedMap.size < 4) {
-        mergedMap.set(fb.canonicalSmiles, fb);
+        mergedMap.set(fb.canonicalSmiles, {
+          ...fb,
+          isFallbackTemplate: true,
+          generationSource: 'template-fallback',
+        });
       }
     }
     finalCandidates = Array.from(mergedMap.values());
@@ -2829,96 +3456,60 @@ app.post('/api/discovery/denovo', async (req, res) => {
     }
   }
 
-  res.json({
+  const fallbackCount = finalCandidates.filter((c) => c.isFallbackTemplate).length;
+  const isFallbackTemplate = fallbackCount > 0;
+
+  const responsePayload = {
     sourceMode,
+    isFallbackTemplate,
+    fallbackCount,
     modelName: modelUsed,
     aiNotice,
     targetSymbol,
+    seed,
+    deterministicMode,
+    seedFingerprint: detKey.fingerprint,
+    reproducedFromSeedCache: false,
     validatedCount: finalCandidates.length,
     candidates: finalCandidates,
-  });
+  };
+
+  if (
+    shouldCacheDeNovoSeedResult({
+      deterministicMode,
+      sourceMode,
+      fallbackCount,
+      geminiConfigured: Boolean(ai),
+    })
+  ) {
+    denovoSeedReplayCache.set(detKey.cacheKey, responsePayload);
+  }
+  res.setHeader('X-Deterministic-Seed', String(seed));
+  res.setHeader('X-Seed-Replay', 'MISS');
+  res.json(responsePayload);
 });
 
 // ============================================================================
-// v1.14.0 — ClinicalTrials.gov v2 Live Proxy & Defect-Driven Lead Evolution
+// v1.34.0 — Modular External DB Router (ClinicalTrials.gov v2 + Connector Registry)
 // ============================================================================
+app.use(
+  createExternalDbRouter({
+    sanitizeExternalQuery,
+    fetchAllowlistedJson,
+  })
+);
 
-app.get('/api/external/trials', async (req, res) => {
-  const query = sanitizeExternalQuery(req.query.q);
-  if (!query) {
-    res.status(400).json({ error: '请提供有效的靶点或适应症关键词（例如 WEE1、NLRP3、EGFR）。' });
-    return;
-  }
-
-  try {
-    const fields =
-      'NCTId,BriefTitle,Phase,OverallStatus,LeadSponsorName,Condition,EnrollmentCount';
-    const url = `https://clinicaltrials.gov/api/v2/studies?query.term=${encodeURIComponent(
-      query
-    )}&pageSize=8&fields=${encodeURIComponent(fields)}`;
-    const data = (await fetchAllowlistedJson(url)) as {
-      studies?: Array<{
-        protocolSection?: {
-          identificationModule?: { nctId?: string; briefTitle?: string };
-          statusModule?: { overallStatus?: string };
-          designModule?: { phases?: string[]; enrollmentInfo?: { count?: number } };
-          sponsorCollaboratorsModule?: { leadSponsor?: { name?: string } };
-          conditionsModule?: { conditions?: string[] };
-        };
-      }>;
-    };
-
-    const NCT_RE = /^NCT\d{6,10}$/;
-    const phaseCounts: Record<string, number> = {};
-    const studies: ClinicalTrialStudy[] = [];
-
-    for (const st of data?.studies ?? []) {
-      const p = st.protocolSection;
-      const nctId = String(p?.identificationModule?.nctId ?? '').trim().toUpperCase();
-      if (!NCT_RE.test(nctId)) continue;
-      const phases = Array.isArray(p?.designModule?.phases) ? p.designModule.phases : [];
-      const phaseLabel = phases.length > 0 ? phases.join('/') : 'NA';
-      phaseCounts[phaseLabel] = (phaseCounts[phaseLabel] ?? 0) + 1;
-
-      const enrollmentRaw = p?.designModule?.enrollmentInfo?.count;
-      studies.push({
-        nctId,
-        title: String(p?.identificationModule?.briefTitle ?? nctId).slice(0, 180),
-        phase: phaseLabel,
-        status: String(p?.statusModule?.overallStatus ?? 'UNKNOWN').slice(0, 48),
-        sponsor: String(p?.sponsorCollaboratorsModule?.leadSponsor?.name ?? 'Sponsor N/A').slice(0, 96),
-        conditions: Array.isArray(p?.conditionsModule?.conditions)
-          ? p.conditionsModule.conditions.slice(0, 3).map((c) => String(c).slice(0, 64))
-          : [],
-        enrollment: typeof enrollmentRaw === 'number' && Number.isFinite(enrollmentRaw) ? enrollmentRaw : null,
-        url: `https://clinicaltrials.gov/study/${nctId}`,
-      });
-    }
-
-    res.json({
-      query,
-      totalFetched: studies.length,
-      phaseCounts,
-      studies,
-      source: 'ClinicalTrials.gov API v2',
-      fetchedAt: new Date().toISOString(),
-      notice: null,
-    });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    res.status(502).json({
-      query,
-      totalFetched: 0,
-      phaseCounts: {},
-      studies: [],
-      source: 'Unavailable',
-      fetchedAt: new Date().toISOString(),
-      error: `无法实时连接 ClinicalTrials.gov v2（${msg.slice(0, 80)}）。`,
-    });
-  }
-});
+const evolveSeedReplayCache = new LruTtlCache<{
+  sourceMode: 'gemini-live' | 'deterministic-fallback' | 'timeout-fallback' | 'circuit-open-fallback';
+  modelName: string | null;
+  aiNotice: string | null;
+  parentName: string;
+  seed: number;
+  rounds: EvolutionCandidateInput[];
+}>({ maxEntries: 120, ttlMs: 12 * 60 * 60 * 1000 });
 
 app.post('/api/discovery/evolve', async (req, res) => {
+  const startedAt = Date.now();
   const body = (req.body ?? {}) as {
     targetSymbol?: unknown;
     targetName?: unknown;
@@ -2927,6 +3518,10 @@ app.post('/api/discovery/evolve', async (req, res) => {
     modality?: unknown;
     bottlenecks?: unknown;
     locale?: unknown;
+    mode?: unknown;
+    seed?: unknown;
+    timeoutMs?: unknown;
+    bypassCache?: unknown;
   };
 
   const targetSymbol =
@@ -2958,6 +3553,15 @@ app.post('/api/discovery/evolve', async (req, res) => {
       ? body.modality
       : 'oral_fic';
   const locale = normalizeAccessLocale(body.locale);
+  const mode: 'auto' | 'deterministic_fast' =
+    body.mode === 'deterministic_fast' ? 'deterministic_fast' : 'auto';
+  const seed = normalizeDeNovoSeed(body.seed);
+  const requestedTimeout = Number(body.timeoutMs);
+  const totalBudgetMs = Number.isFinite(requestedTimeout)
+    ? Math.max(8000, Math.min(24000, Math.round(requestedTimeout)))
+    : 18_000;
+  const hedgeDelayMs = Math.min(3500, Math.max(2000, Math.round(totalBudgetMs * 0.18)));
+  const bypassCache = body.bypassCache === true;
 
   const rawBottlenecks = Array.isArray(body.bottlenecks) ? body.bottlenecks.slice(0, 4) : [];
   const bottlenecks: EvolutionBottleneck[] = rawBottlenecks.map((b) => {
@@ -2978,10 +3582,91 @@ app.post('/api/discovery/evolve', async (req, res) => {
     };
   });
 
+  const canonicalParent = parentParsed.descriptors.canonicalSmiles;
+  const cacheKey = buildEvolutionCacheKey({
+    targetSymbol,
+    parentCanonicalSmiles: canonicalParent,
+    modality,
+    locale,
+    bottleneckCodes: bottlenecks.map((b) => b.code),
+    seed,
+  });
+
+  // 1. User-requested instant deterministic mode (<30ms, zero LLM latency)
+  if (mode === 'deterministic_fast') {
+    const fb = buildDeterministicEvolutionFallback(parentName, canonicalParent, bottlenecks, locale);
+    const breakerSnap = sharedCircuitBreaker.getSnapshot('gemini-evolve');
+    res.setHeader('X-Evolution-Source', 'deterministic-fallback');
+    res.setHeader('X-Circuit-State', breakerSnap.state);
+    res.setHeader('X-Evolution-Cache', 'BYPASS');
+    res.json({
+      sourceMode: 'deterministic-fallback',
+      fallbackReason: 'USER_FAST_MODE',
+      modelName: null,
+      aiNotice:
+        locale === 'en'
+          ? 'Fast Deterministic MedChem mode selected: generated 3 parent-scaffold-preserving rounds locally without LLM wait.'
+          : '已启用「确定性药化极速模式」：跳过云端模型等待，直接基于母核骨架完成 R1→R3 定向进化与化学校验。',
+      parentName,
+      seed,
+      cacheHit: false,
+      elapsedMs: Date.now() - startedAt,
+      circuitBreaker: breakerSnap,
+      rounds: fb,
+    });
+    return;
+  }
+
+  // 2. Deterministic replay cache hit (only caches live-verified results)
+  if (!bypassCache) {
+    const cached = evolveSeedReplayCache.get(cacheKey);
+    if (cached) {
+      const breakerSnap = sharedCircuitBreaker.getSnapshot('gemini-evolve');
+      res.setHeader('X-Evolution-Source', cached.sourceMode);
+      res.setHeader('X-Circuit-State', breakerSnap.state);
+      res.setHeader('X-Evolution-Cache', 'HIT');
+      res.json({
+        ...cached,
+        cacheHit: true,
+        fallbackReason: null,
+        elapsedMs: Date.now() - startedAt,
+        circuitBreaker: breakerSnap,
+      });
+      return;
+    }
+  }
+
+  // 3. Circuit Breaker gate: fail fast in <15ms if Gemini evolver recently tripped OPEN
+  if (!sharedCircuitBreaker.canRequest('gemini-evolve')) {
+    const waitSec = Math.max(1, Math.ceil(sharedCircuitBreaker.remainingCooldownMs('gemini-evolve') / 1000));
+    const breakerSnap = sharedCircuitBreaker.getSnapshot('gemini-evolve');
+    const fb = buildDeterministicEvolutionFallback(parentName, canonicalParent, bottlenecks, locale);
+    res.setHeader('X-Evolution-Source', 'circuit-open-fallback');
+    res.setHeader('X-Circuit-State', breakerSnap.state);
+    res.setHeader('X-Evolution-Cache', 'MISS');
+    res.json({
+      sourceMode: 'circuit-open-fallback',
+      fallbackReason: 'CIRCUIT_OPEN',
+      modelName: null,
+      aiNotice:
+        locale === 'en'
+          ? `Evolution AI circuit breaker is OPEN after recent upstream timeouts (auto-probe in ~${waitSec}s). Fast-failed to deterministic parent-preserving MedChem evolution.`
+          : `先导进化器上游熔断保护已触发（约 ${waitSec}s 后自动半开探测）：已毫秒级快速降级为确定性母核改构引擎，避免长时间卡死超时。`,
+      parentName,
+      seed,
+      cacheHit: false,
+      elapsedMs: Date.now() - startedAt,
+      circuitBreaker: breakerSnap,
+      rounds: fb,
+    });
+    return;
+  }
+
   const ai = getGeminiClient();
   let validatedRounds: EvolutionCandidateInput[] = [];
   let modelUsed: string | null = null;
   let aiNotice: string | null = null;
+  let fallbackReason: 'TIMEOUT' | 'UPSTREAM_ERROR' | 'NO_API_KEY' | 'INSUFFICIENT_VALID_SMILES' | null = null;
 
   if (ai) {
     try {
@@ -2992,113 +3677,199 @@ app.post('/api/discovery/evolve', async (req, res) => {
 
       const prompt = [
         `You are a Principal Medicinal Chemist executing a 3-round iterative lead optimization campaign (Round 1 -> Round 2 -> Round 3).`,
-        `Target: ${targetSymbol} (${targetName}) | Modality: ${modality}`,
-        `Baseline Parent Lead (Round 0): ${parentName} | SMILES: ${parentParsed.descriptors.canonicalSmiles}`,
+        `Deterministic Seed: ${seed}. Target: ${targetSymbol} (${targetName}) | Modality: ${modality}`,
+        `Baseline Parent Lead (Round 0): ${parentName} | SMILES: ${canonicalParent}`,
         `Diagnosed Preclinical Bottlenecks to Remediate:`,
         issueSummary || 'Optimize overall MPO, SafetyScreen-8 selectivity, and lower FIH human dose.',
         `Design 3 progressive, chemically valid, non-salt SMILES analogs (round: 1, 2, 3) that preserve the core target-binding pharmacophore while fixing the diagnosed liabilities (e.g., attenuate basic amine pKa with morpholine/fluoropyrrolidine, swap phenyl to fluoro-pyridine, block CYP soft spots, raise Fsp3).`,
         `Write editRationale concisely in ${langLabel}.`,
       ].join('\n');
 
-      const { response, modelName } = await generateWithModelFallback(ai, {
-        contents: prompt,
-        reasoningMode: 'fast',
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              rounds: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    round: { type: Type.INTEGER },
-                    name: { type: Type.STRING },
-                    smiles: { type: Type.STRING },
-                    editRationale: { type: Type.STRING },
-                    targetedBottleneck: { type: Type.STRING },
-                  },
-                  required: ['round', 'name', 'smiles', 'editRationale', 'targetedBottleneck'],
-                },
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          rounds: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                round: { type: Type.INTEGER },
+                name: { type: Type.STRING },
+                smiles: { type: Type.STRING },
+                editRationale: { type: Type.STRING },
+                targetedBottleneck: { type: Type.STRING },
               },
+              required: ['round', 'name', 'smiles', 'editRationale', 'targetedBottleneck'],
             },
-            required: ['rounds'],
           },
+        },
+        required: ['rounds'],
+      };
+
+      const parseEvolveRounds = (text: string): EvolutionCandidateInput[] => {
+        const parsed = JSON.parse(text) as { rounds?: Array<Record<string, unknown>> };
+        const seen = new Set<string>([canonicalParent]);
+        const roundsOut: EvolutionCandidateInput[] = [];
+        for (const raw of (parsed.rounds ?? []).slice(0, 6)) {
+          const smi = String(raw.smiles ?? '').trim();
+          if (!smi || smi.includes('.')) continue;
+          const check = analyzeMolecule(smi);
+          if (!check.success) continue;
+          const canon = check.descriptors.canonicalSmiles;
+          if (seen.has(canon)) continue;
+          seen.add(canon);
+          roundsOut.push({
+            round: Math.max(1, Math.min(3, Math.round(Number(raw.round) || roundsOut.length + 1))),
+            name: String(raw.name ?? `${parentName}-R${roundsOut.length + 1}`).slice(0, 56),
+            smiles: canon,
+            editRationale: String(raw.editRationale ?? '').slice(0, 240),
+            targetedBottleneck: String(raw.targetedBottleneck ?? bottlenecks[0]?.code ?? 'OPTIMIZE_MPO').slice(0, 48),
+          });
+        }
+        return roundsOut;
+      };
+
+      const raceResult = await runHedgedDualModelRace<EvolutionCandidateInput[]>({
+        ai,
+        prompt,
+        responseSchema,
+        seed,
+        totalTimeoutMs: totalBudgetMs,
+        hedgeDelayMs,
+        parseAndValidate: (text) => {
+          const roundsOut = parseEvolveRounds(text);
+          return roundsOut.length >= 2 ? roundsOut : null;
         },
       });
 
-      modelUsed = modelName;
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
-        rounds?: Array<Record<string, unknown>>;
-      };
-      const seen = new Set<string>([parentParsed.descriptors.canonicalSmiles]);
-      for (const raw of (parsed.rounds ?? []).slice(0, 6)) {
-        const smi = String(raw.smiles ?? '').trim();
-        if (!smi || smi.includes('.')) continue;
-        const check = analyzeMolecule(smi);
-        if (!check.success) continue;
-        const canon = check.descriptors.canonicalSmiles;
-        if (seen.has(canon)) continue;
-        seen.add(canon);
-        validatedRounds.push({
-          round: Math.max(1, Math.min(3, Math.round(Number(raw.round) || validatedRounds.length + 1))),
-          name: String(raw.name ?? `${parentName}-R${validatedRounds.length + 1}`).slice(0, 56),
-          smiles: canon,
-          editRationale: String(raw.editRationale ?? '').slice(0, 240),
-          targetedBottleneck: String(raw.targetedBottleneck ?? bottlenecks[0]?.code ?? 'OPTIMIZE_MPO').slice(0, 48),
-        });
+      modelUsed = raceResult.modelName;
+      validatedRounds = raceResult.data;
+
+      if (validatedRounds.length >= 2) {
+        sharedCircuitBreaker.recordSuccess('gemini-evolve');
+      } else {
+        fallbackReason = 'INSUFFICIENT_VALID_SMILES';
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      aiNotice = `AI multi-round evolution fell back to deterministic MedChem rules (${msg.slice(0, 120)}).`;
+      const isTimeout = (err instanceof Error && err.name === 'TimeoutError') || /timed out/i.test(msg);
+      sharedCircuitBreaker.recordFailure('gemini-evolve', Date.now(), 2, 45_000);
+      fallbackReason = isTimeout ? 'TIMEOUT' : 'UPSTREAM_ERROR';
+      const detailSummary = isTimeout
+        ? locale === 'en'
+          ? `hedged dual-model ${Math.round(totalBudgetMs / 1000)}s budget reached`
+          : `双模型并行竞速 ${Math.round(totalBudgetMs / 1000)}s 预算已达上限`
+        : msg.slice(0, 84);
+      aiNotice =
+        locale === 'en'
+          ? `Lead evolution AI ${isTimeout ? 'timed out' : 'encountered an upstream error'} (${detailSummary}) and gracefully degraded to deterministic parent-preserving MedChem rules.`
+          : `先导进化器云端模型${isTimeout ? '响应超时' : '上游异常'}（${detailSummary}），已自动平滑降级为确定性母核药化进化引擎并完成 R1→R3 输出。`;
     }
   } else {
-    aiNotice = 'GEMINI_API_KEY not configured on server; using deterministic MedChem evolution.';
+    fallbackReason = 'NO_API_KEY';
+    aiNotice =
+      locale === 'en'
+        ? 'GEMINI_API_KEY not configured on server; using deterministic MedChem evolution.'
+        : '服务端未配置 GEMINI_API_KEY，已使用确定性母核药化引擎完成 R1→R3 进化。';
   }
 
-  let sourceMode: 'gemini-live' | 'deterministic-fallback' = 'gemini-live';
-  if (validatedRounds.length < 2) {
-    const fb = buildDeterministicEvolutionFallback(
-      parentName,
-      parentParsed.descriptors.canonicalSmiles,
-      bottlenecks
-    );
-    const seen = new Set<string>([
-      parentParsed.descriptors.canonicalSmiles,
-      ...validatedRounds.map((r) => r.smiles),
-    ]);
+  let sourceMode: 'gemini-live' | 'deterministic-fallback' | 'timeout-fallback' | 'circuit-open-fallback' =
+    'gemini-live';
+  if (validatedRounds.length < 3) {
+    const fb = buildDeterministicEvolutionFallback(parentName, canonicalParent, bottlenecks, locale);
+    const seen = new Set<string>([canonicalParent, ...validatedRounds.map((r) => r.smiles)]);
     for (const item of fb) {
       if (!seen.has(item.smiles) && validatedRounds.length < 3) {
         seen.add(item.smiles);
-        validatedRounds.push(item);
+        validatedRounds.push({
+          ...item,
+          round: validatedRounds.length + 1,
+        });
       }
-    }
-    if (!modelUsed || aiNotice) {
-      sourceMode = 'deterministic-fallback';
     }
   }
 
+  if (fallbackReason === 'TIMEOUT') {
+    sourceMode = 'timeout-fallback';
+  } else if (fallbackReason || !modelUsed) {
+    sourceMode = 'deterministic-fallback';
+  }
+
+  const breakerSnap = sharedCircuitBreaker.getSnapshot('gemini-evolve');
+  if (sourceMode === 'gemini-live' && validatedRounds.length >= 2) {
+    evolveSeedReplayCache.set(cacheKey, {
+      sourceMode,
+      modelName: modelUsed,
+      aiNotice,
+      parentName,
+      seed,
+      rounds: validatedRounds,
+    });
+  }
+
+  res.setHeader('X-Evolution-Source', sourceMode);
+  res.setHeader('X-Circuit-State', breakerSnap.state);
+  res.setHeader('X-Evolution-Cache', 'MISS');
   res.json({
     sourceMode,
+    fallbackReason,
     modelName: modelUsed,
     aiNotice,
     parentName,
+    seed,
+    cacheHit: false,
+    elapsedMs: Date.now() - startedAt,
+    circuitBreaker: breakerSnap,
     rounds: validatedRounds,
   });
 });
 
+function parseCliArg(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  const prefix = `${flag}=`;
+  const match = process.argv.find((arg) => arg.startsWith(prefix));
+  return match ? match.slice(prefix.length) : undefined;
+}
+
 async function startServer() {
-  const PORT = Number(process.env.PORT) || 3000;
+  const cliPort = Number(parseCliArg('--port'));
+  const PORT =
+    (Number.isFinite(cliPort) && cliPort > 0 ? cliPort : 0) ||
+    Number(process.env.PORT) ||
+    3000;
+  const HOST = parseCliArg('--host') || '0.0.0.0';
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    // Start Vite initialization in parallel so Express binds port 3000 immediately
+    // and readiness probes / health checks do not time out during cold boot.
+    const vitePromise = import('vite')
+      .then(({ createServer: createViteServer }) =>
+        createViteServer({
+          server: {
+            middlewareMode: true,
+            allowedHosts: true,
+          },
+          appType: 'spa',
+        })
+      )
+      .catch((err) => {
+        console.error('Failed to initialize Vite dev middleware:', err);
+        throw err;
+      });
+
+    app.use((req, res, next) => {
+      vitePromise
+        .then((vite) => {
+          vite.middlewares(req, res, next);
+        })
+        .catch((err) => {
+          next(err);
+        });
     });
-    app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
@@ -3107,9 +3878,12 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`DrugDiscovery AI Platform listening on http://0.0.0.0:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`DrugDiscovery AI Platform listening on http://${HOST}:${PORT}`);
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});

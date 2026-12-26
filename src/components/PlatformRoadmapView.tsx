@@ -14,6 +14,7 @@ import {
 } from '../i18n/localizedDatasets';
 import { translateAgentStatus } from '../i18n/translations';
 import type { ResearchProjectRun } from '../scientific/types';
+import { SystemHealthSelfCheckCard } from './SystemHealthSelfCheckCard';
 
 interface PlatformRoadmapViewProps {
   currentRun: ResearchProjectRun;
@@ -95,6 +96,9 @@ export const PlatformRoadmapView: React.FC<PlatformRoadmapViewProps> = ({
           {t.platform.subtitle}
         </p>
       </div>
+
+      {/* 0. v1.34.0 Live Scientific API Connectivity & Modular Router Self-Check */}
+      <SystemHealthSelfCheckCard />
 
       {/* 1. Interactive 5-Layer GCP Architecture */}
       <section
